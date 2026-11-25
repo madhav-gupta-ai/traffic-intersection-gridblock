@@ -1,0 +1,75 @@
+"""All variables and hyperparameters of the intersection experiment.
+
+Change values here (or pass a modified config to the functions) to tune.
+"""
+from dataclasses import dataclass
+
+
+@dataclass
+class EnvConfig:
+    # --- Roads -------------------------------------------------------------
+    # Two roads, each one cell wide and `road_length` cells long.
+    # Cells on a road are numbered 0 .. road_length - 1 in driving direction.
+    # Vertical road: bottom to top. Horizontal road: left to right.
+    road_length: int = 11
+    # Index (on both roads) of the single cell where the roads cross.
+    intersection_index: int = 5
+
+    # --- Cars --------------------------------------------------------------
+    # At the start of every episode, each car gets a random road (vertical or
+    # horizontal) and a random release time in release_time_min .. release_time_max.
+    # Two cars on the same road never get the same release time.
+    # Needs n_cars <= 2 * (release_time_max - release_time_min + 1).
+    n_cars: int = 5
+    release_time_min: int = 0
+    release_time_max: int = 4
+    spawn_position: int = 0        # p at the time the car enters
+    initial_velocity: int = 0      # v at the time the car enters [cells/step]
+
+    # --- Dynamics ----------------------------------------------------------
+    # v_{t+1} = clip(v_t + change, min_velocity, max_velocity)
+    # p_{t+1} = p_t + v_{t+1}
+    min_velocity: int = 0          # car is stopped
+    max_velocity: int = 2
+    acceleration: int = 1          # velocity change of "accelerate" and "brake"
+
+    # --- Reward ------------------------------------------------------------
+    # reward = reward_per_cell * (cells travelled this step)
+    #          - crash_penalty (if the car is in a crash this step)
+    #          - step_penalty  (every step the car is on the road)
+    reward_per_cell: float = 1.0
+    crash_penalty: float = 8.0
+    step_penalty: float = 0.0      # not in the first draft; 0 = off
+
+    # --- Crash rule --------------------------------------------------------
+    # A moving car occupies the cells (p_t, p_{t+1}] during a step.
+    # If True, a car that does not move occupies its own cell {p_t}.
+    # If False, a stopped car occupies nothing (literal reading of the draft)
+    # and other cars can drive through it without a crash.
+    stopped_car_occupies_cell: bool = True
+
+    # --- Episode -----------------------------------------------------------
+    # The episode ends when all cars reached the last cell of their road,
+    # or after max_steps steps (safety limit, cars may stop forever).
+    max_steps: int = 40
+
+
+@dataclass
+class TrainConfig:
+    episodes: int = 300000
+    alpha: float = 0.1             # Q-learning step size
+    gamma: float = 0.95            # discount factor
+    # epsilon-greedy: linear decay from epsilon_start to epsilon_end
+    # over the first epsilon_decay_episodes episodes, then constant.
+    epsilon_start: float = 1.0
+    epsilon_end: float = 0.05
+    epsilon_decay_episodes: int = 240000
+    q_init: float = 0.0            # initial Q-value of every state-action pair
+    seed: int = 0
+
+
+@dataclass
+class VideoConfig:
+    fps: int = 2                   # time steps per second in the video
+    end_hold_frames: int = 4       # repeat the last frame this many times
+    dpi: int = 90

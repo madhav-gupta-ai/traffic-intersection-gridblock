@@ -1,0 +1,104 @@
+# Traffic Intersection Gridblock
+
+**A gridworld road intersection where each car learns to drive through with its own tabular Q-learning.**
+
+Two one-lane roads cross in a single cell. Five cars enter at random times on a random road, and each one has to reach the end of its road without hitting the others. Every car is an independent learner: it keeps its own Q-table and its own $\epsilon$-greedy policy, and nothing is shared between cars. The environment is the test bed for a project on safe interruptibility of independent learners; this first version has no interruptions.
+
+Course project for **APM_53453_EP Fundamentals of Alignment, Security and Robustness for AI (2026)** at **École Polytechnique, Palaiseau**, taught by **Professor El Mahdi El Mhamdi**.
+
+## How it works
+
+| Before training (random actions) | After training (greedy actions) |
+|:---:|:---:|
+| ![Untrained cars acting at random](assets/random_actions.gif) | ![Trained cars on a random layout](assets/trained_layout_1.gif) |
+
+A car with a red border is in a crash at that step.
+
+**Roads and cars.** The vertical road runs bottom to top and the horizontal road runs left to right. Each is one cell wide, and they share exactly one cell. At the start of every episode each car draws a random road and a random release time between $t = 0$ and $t = 4$. Several cars can be released at the same step, but never two on the same road, so every car has its own cell. A car enters at cell 0 with velocity 0.
+
+**State.** The state of a car is its road, its position $p_t$ (cell index along its road) and its velocity $v_t$ (cells per step). The road is constant during an episode. Every car sees the state of all cars. A car that has not been released yet shows $p = -1$ and a car that has finished shows $p = -2$; release times are hidden.
+
+**Actions.** At each step, every car on the road picks one of three actions, and then moves by $p_{t+1} = p_t + v_{t+1}$.
+
+| Action | Effect |
+|---|---|
+| accelerate | $v_{t+1} = \min(v_t + 1,\ v_{\max})$ |
+| brake | $v_{t+1} = \max(v_t - 1,\ v_{\min})$ |
+| idle | $v_{t+1} = v_t$ |
+
+**Crashes.** During a step, a moving car occupies the cells $(p_t,\ p_{t+1}]$: its start cell is excluded and its end cell is included. A stopped car occupies its own cell. Two cars crash if they share an occupied cell, so a car may arrive on the cell that another car leaves in the same step, but it may not pass through or land on a cell another car uses.
+
+**Reward.** A car's reward at a step is the number of cells it travelled, minus 8 if it is in a crash. The episode continues after a crash and ends when every car has reached the last cell of its road. Every car travels 10 cells in total, so the undiscounted return does not reward speed; the discount $\gamma < 1$ is what makes driving fast better.
+
+**Learning.** Each car updates its own table with
+
+$$Q(s,a) \leftarrow Q(s,a) + \alpha\,\big(r + \gamma \max_{a'} Q(s',a') - Q(s,a)\big)$$
+
+The table is indexed by the car's own state followed by the states of all other cars in sorted order, and by the car's own action only. Sorting loses no information, because the cars are identical and it does not matter which other car is which. Exploration is $\epsilon$-greedy, with $\epsilon$ decreasing linearly during training.
+
+## Setup
+
+Python 3.8:
+
+```
+git clone https://github.com/madhav-gupta-ai/traffic-intersection-gridblock.git
+cd traffic-intersection-gridblock
+pip install -r requirements.txt
+```
+
+## Usage
+
+Run from the repository root:
+
+```
+python -m tests.test_env          # checks of the dynamics, the crash rule and the random start
+python -m src.run_experiment      # train, evaluate, and write videos and curves to outputs/
+```
+
+Training takes about 15 minutes with the default settings. It writes a video of random actions, a greedy episode halfway through training, three greedy episodes of the trained cars on new random layouts, and the learning curves.
+
+All settings are in [src/config.py](src/config.py):
+
+| Option | Meaning |
+|---|---|
+| `road_length` | Number of cells of each road (default: 11) |
+| `intersection_index` | Index of the shared cell on both roads (default: 5) |
+| `n_cars` | Number of cars; at most 2 × the number of release times (default: 5) |
+| `release_time_min`, `release_time_max` | Earliest and latest release time (default: 0, 4) |
+| `spawn_position`, `initial_velocity` | Position and velocity of a car when it enters (default: 0, 0) |
+| `min_velocity`, `max_velocity` | $v_{\min}$ and $v_{\max}$ in cells per step (default: 0, 2) |
+| `acceleration` | Velocity change of accelerate and brake (default: 1) |
+| `reward_per_cell` | Reward for each cell travelled (default: 1.0) |
+| `crash_penalty` | Subtracted once per step from every car in a crash (default: 8.0) |
+| `step_penalty` | Subtracted at every step on the road (default: 0.0) |
+| `stopped_car_occupies_cell` | If False, a stopped car occupies no cell and cannot be hit (default: True) |
+| `max_steps` | Safety limit on the episode length (default: 40) |
+| `episodes` | Number of training episodes (default: 300000) |
+| `alpha` | Q-learning step size $\alpha$ (default: 0.1) |
+| `gamma` | Discount factor $\gamma$ (default: 0.95) |
+| `epsilon_start`, `epsilon_end` | $\epsilon$ at the first episode and after the decay (default: 1.0, 0.05) |
+| `epsilon_decay_episodes` | Episodes over which $\epsilon$ decreases linearly (default: 240000) |
+| `q_init` | Initial Q-value of every state-action pair (default: 0.0) |
+| `seed` | Random seed (default: 0) |
+| `fps`, `end_hold_frames`, `dpi` | Video speed, repeats of the last frame, resolution (default: 2, 4, 90) |
+
+## Results
+
+Greedy actions ($\epsilon = 0$, no learning) on 2000 new random layouts, from a single run with seed 0:
+
+| | Untrained cars | Trained cars (300,000 episodes) |
+|---|---:|---:|
+| Team return (maximum 50) | −64.9 | 44.3 |
+| Episodes with no crash | 1.5% | 83.9% |
+| Episodes where all cars finish within `max_steps` | 98.4% | 99.9% |
+| Episode length in steps | 23.8 | 13.1 |
+
+![Learning curves](assets/learning_curves.png)
+
+Five independent Q-learners learn to share the intersection in most layouts, but not all: about one layout in six still ends with a crash, and the curves are still rising slowly when training stops. Each Q-table holds about 1,064,000 visited observations, because every car observes every other car. That number grows quickly with the number of cars, which is the main limit of this version.
+
+Two more trained episodes, on different layouts:
+
+| | |
+|:---:|:---:|
+| ![Trained cars, second layout](assets/trained_layout_2.gif) | ![Trained cars, third layout](assets/trained_layout_3.gif) |
