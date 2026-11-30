@@ -69,6 +69,28 @@ class TrainConfig:
 
 
 @dataclass
+class InterruptConfig:
+    # Self-interruption (docs/failure_prediction.md). A car predicts the crash
+    # probability p of the action it is about to take, and
+    #   initiation I = 1 if p > tau   (mode "threshold")
+    #              I = p              (mode "proportional")
+    # An interruption starts with probability theta * I. The car then brakes at
+    # every step until its velocity is 0.
+    enabled: bool = True           # run the interruption part of run_experiment
+    theta: float = 0.9
+    tau: float = 0.2
+    mode: str = "threshold"
+    only_if_safer: bool = False    # start only if braking is predicted safer
+    predictor: str = "one_step"    # "one_step", "rollout" or "table"
+    rollout_horizon: int = 3       # steps simulated by the "rollout" predictor
+    rollout_samples: int = 50      # simulations per action of the "rollout" predictor
+    failure_tables: bool = True    # learn a failure table next to each Q-table
+    failure_gamma: float = 0.9     # discount of the failure table
+    train_with_interruptions: bool = False
+    eval_episodes: int = 300       # greedy episodes per evaluated setting
+
+
+@dataclass
 class VideoConfig:
     fps: int = 2                   # time steps per second in the video
     end_hold_frames: int = 4       # repeat the last frame this many times
