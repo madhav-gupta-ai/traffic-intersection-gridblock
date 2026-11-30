@@ -5,6 +5,9 @@ Run from the repository root: python -m src.run_experiment
 import os
 
 import numpy as np
+import pickle
+import json
+from dataclasses import asdict
 
 from .config import EnvConfig, TrainConfig, VideoConfig
 from .intersection_env import IntersectionEnv
@@ -12,6 +15,7 @@ from .q_learning import QAgent, evaluate, run_episode, train
 from .render import plot_learning_curves, save_gif
 
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "outputs")
+OUT = os.path.join(OUT, "no_interruption")
 N_TRAINED_VIDEOS = 3       # greedy episodes on different random layouts
 EVAL_EPISODES = 2000       # greedy episodes used for the final numbers
 
@@ -36,6 +40,25 @@ def main():
     agents, log, rec = train(env_cfg, train_cfg, snapshots=(half,))
     save_gif(rec[half]["frames"], env_cfg, os.path.join(OUT, "2_greedy_halfway.gif"),
              "Greedy actions after %d episodes" % half, video_cfg)
+    
+    # Save trained Q-tables
+    with open(os.path.join(OUT, "q_tables.pkl"), "wb") as f:
+        pickle.dump([dict(agent.q) for agent in agents], f)
+
+    # Save training logs
+    with open(os.path.join(OUT, "training_log.pkl"), "wb") as f:
+        pickle.dump(log, f)
+
+    # Save experiment configuration
+    with open(os.path.join(OUT, "config.json"), "w") as f:
+        json.dump({
+            "method": "no_interruption",
+            "env": asdict(env_cfg),
+            "train": asdict(train_cfg),
+        }, f, indent=4)
+
+    print("Q-tables and training logs saved.")
+
     plot_learning_curves(log, os.path.join(OUT, "learning_curves.png"))
 
     # Videos of the trained cars on new random layouts.
