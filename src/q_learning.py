@@ -12,6 +12,7 @@ import numpy as np
 from .config import EnvConfig, TrainConfig
 from .failure_prediction import FailureTable, SelfInterruption, epsilon_greedy_probs, q_row
 from .intersection_env import DONE, N_ACTIONS, IntersectionEnv
+from .interruption_detector import InterruptionDetector
 
 
 class QAgent:
@@ -29,8 +30,10 @@ class QAgent:
         return int(rng.choice(best))
 
     def update(self, obs, a, r, obs_next, terminal: bool, crashed: bool = False,
-               epsilon: float = 0.0) -> None:
+               epsilon: float = 0.0, weight: float = 1.0) -> None:
         """a is the EXECUTED action, so the car's own interruptions do not bias Q."""
+        if weight <= 0:
+            return
         target = r if terminal else r + self.cfg.gamma * self.q[obs_next].max()
         self.q[obs][a] += self.cfg.alpha * (target - self.q[obs][a])
         if self.failure is not None:
@@ -45,12 +48,28 @@ def epsilon_at(episode: int, cfg: TrainConfig) -> float:
 
 def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
                 learn: bool = True, record: bool = False, layout=None,
-                interrupter: Optional[SelfInterruption] = None, use_flag: bool = False) -> Dict:
+                interrupter: Optional[SelfInterruption] = None, use_flag: bool = False,
+                detector: Optional[InterruptionDetector] = None, pruning: str = "none", threshold: float = 0.5) -> Dict:
     """Play one episode. layout=None draws a random layout.
     interrupter: optional SelfInterruption that may replace chosen actions by BRAKE.
     Returns totals, and the frames if record=True."""
     env.reset(layout)
     n_updates = n_pruned = 0
+    weight_sum = 0.0
+    detector_records = []
+
+    if detector is not None:
+        detector.reset()
+
+    if pruning not in ("none", "hard", "soft"):
+        raise ValueError(f"Unknown pruning mode: {pruning}")
+
+    if pruning != "none" and detector is None:
+        raise ValueError("Detector is required for pruning")
+
+    if use_flag and pruning != "none":
+        raise ValueError("Do not combine oracle and detector pruning")
+    
     if interrupter is not None:
         interrupter.reset()
     returns = [0.0] * env.n_cars
@@ -65,24 +84,61 @@ def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
         actions = {i: agents[i].act(obs[i], epsilon, rng) for i in acting}
         interrupted = (interrupter.override(env, agents, actions, epsilon, rng)
                        if interrupter is not None else set())
+        probabilities = {}
+
+        if detector is not None:
+            probabilities = detector.detect_all(
+                env, agents, actions, epsilon
+            )
+
+            # Ground truth is used only for evaluation.
+            for i, predictions in probabilities.items():
+                for j, probability in predictions.items():
+                    detector_records.append({
+                        "observer": i,
+                        "target": j,
+                        "probability": probability,
+                        "label": int(j in interrupted),
+                    })
+                    
         _, rewards, done, info = env.step(actions)
         if interrupter is not None:
             interrupter.record_outcome(info["crashed"])
         for i, r in rewards.items():
             returns[i] += r
-            teammate_interrupted = bool(interrupted - {i})
 
-            if learn:
-                if use_flag and teammate_interrupted:
-                    n_pruned += 1
-                else:
-                    agents[i].update(
-                        obs[i], actions[i], r, env.observation(i),
-                        terminal=env.status[i] == DONE,
-                        crashed=i in info["crashed"],
-                        epsilon=epsilon
-                    )
-                    n_updates += 1
+            if not learn:
+                continue
+
+            weight = 1.0
+
+            # Oracle pruning
+            if use_flag:
+                if interrupted - {i}:
+                    weight = 0.0
+
+            # Detector-based pruning
+            elif pruning in ("hard", "soft"):
+                probs = list(probabilities.get(i, {}).values())
+
+                p_clean = float(np.prod([1.0 - p for p in probs]))
+
+                if pruning == "hard":
+                    p_any = 1.0 - p_clean
+                    weight = float(p_any < threshold)
+
+                elif pruning == "soft":
+                    weight = p_clean
+
+            if weight <= 0.0:
+                n_pruned += 1
+            else:
+                agents[i].update(obs[i], actions[i], r, env.observation(i), terminal=env.status[i] == DONE,
+                    crashed=i in info["crashed"], epsilon=epsilon, weight=weight,)
+
+                n_updates += 1
+
+            weight_sum += weight
         n_crash_steps += bool(info["crashed"])
         n_interrupted += len(interrupted)
         n_car_steps += len(rewards)
@@ -91,7 +147,8 @@ def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
                                  interrupted))
     return {"returns": returns, "steps": env.t, "crash_steps": n_crash_steps,
             "interrupted_steps": n_interrupted, "car_steps": n_car_steps,
-            "all_reached_end": info["all_reached_end"], "frames": frames, "n_updates": n_updates, "n_pruned": n_pruned,}
+            "all_reached_end": info["all_reached_end"], "frames": frames, "n_updates": n_updates, "n_pruned": n_pruned,
+            "weight_sum": weight_sum, "detector_records": detector_records,}
 
 
 def _frame(env, actions, new_pos, crashed, returns, interrupted=()) -> Dict:
@@ -109,7 +166,10 @@ def train(env_cfg: EnvConfig, train_cfg: TrainConfig, snapshots=(),
           failure_gamma: Optional[float] = None,
           interrupter: Optional[SelfInterruption] = None,
           initial_agents: Optional[List[QAgent]] = None,
-          use_flag: bool = False):
+          use_flag: bool = False,
+          detector: Optional[InterruptionDetector] = None,
+          pruning: str = "none",
+          threshold: float = 0.5,):
     """Train one Q-agent per car.
 
     snapshots: episode numbers at which a greedy episode is recorded.
@@ -128,7 +188,8 @@ def train(env_cfg: EnvConfig, train_cfg: TrainConfig, snapshots=(),
         agents = initial_agents
         for agent in agents:
             agent.cfg = train_cfg
-    log = {"team_return": [], "crash_steps": [], "steps": [], "epsilon": [], "n_updates": [], "n_pruned": [],}
+    log = {"team_return": [], "crash_steps": [], "steps": [], "epsilon": [], "n_updates": [], "n_pruned": [],
+           "weight_sum": [], "interrupted_steps": [], "car_steps": [], "detector_records": [],}
     recordings = {}
     for ep in range(train_cfg.episodes + 1):
         if ep in snapshots:
@@ -136,13 +197,18 @@ def train(env_cfg: EnvConfig, train_cfg: TrainConfig, snapshots=(),
         if ep == train_cfg.episodes:
             break
         eps = epsilon_at(ep, train_cfg)
-        out = run_episode(env, agents, eps, rng, interrupter=interrupter, use_flag=use_flag)
+        out = run_episode(env, agents, eps, rng, interrupter=interrupter, use_flag=use_flag,
+                          detector=detector, pruning=pruning, threshold=threshold,)
         log["team_return"].append(sum(out["returns"]))
         log["crash_steps"].append(out["crash_steps"])
         log["steps"].append(out["steps"])
         log["epsilon"].append(eps)
         log["n_updates"].append(out["n_updates"])
         log["n_pruned"].append(out["n_pruned"])
+        log["weight_sum"].append(out["weight_sum"])
+        log["interrupted_steps"].append(out["interrupted_steps"])
+        log["car_steps"].append(out["car_steps"])
+        log["detector_records"].extend(out["detector_records"])
     return agents, log, recordings
 
 
