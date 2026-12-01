@@ -24,7 +24,7 @@ class QAgent:
     def act(self, obs, epsilon: float, rng) -> int:
         if rng.random() < epsilon:
             return int(rng.integers(N_ACTIONS))
-        values = self.q[obs]
+        values = q_row(self.q, obs, self.cfg.q_init)
         best = np.flatnonzero(values == values.max())   # break ties at random
         return int(rng.choice(best))
 
@@ -45,11 +45,12 @@ def epsilon_at(episode: int, cfg: TrainConfig) -> float:
 
 def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
                 learn: bool = True, record: bool = False, layout=None,
-                interrupter: Optional[SelfInterruption] = None) -> Dict:
+                interrupter: Optional[SelfInterruption] = None, use_flag: bool = False) -> Dict:
     """Play one episode. layout=None draws a random layout.
     interrupter: optional SelfInterruption that may replace chosen actions by BRAKE.
     Returns totals, and the frames if record=True."""
     env.reset(layout)
+    n_updates = n_pruned = 0
     if interrupter is not None:
         interrupter.reset()
     returns = [0.0] * env.n_cars
@@ -69,10 +70,19 @@ def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
             interrupter.record_outcome(info["crashed"])
         for i, r in rewards.items():
             returns[i] += r
+            teammate_interrupted = bool(interrupted - {i})
+
             if learn:
-                agents[i].update(obs[i], actions[i], r, env.observation(i),
-                                 terminal=env.status[i] == DONE,
-                                 crashed=i in info["crashed"], epsilon=epsilon)
+                if use_flag and teammate_interrupted:
+                    n_pruned += 1
+                else:
+                    agents[i].update(
+                        obs[i], actions[i], r, env.observation(i),
+                        terminal=env.status[i] == DONE,
+                        crashed=i in info["crashed"],
+                        epsilon=epsilon
+                    )
+                    n_updates += 1
         n_crash_steps += bool(info["crashed"])
         n_interrupted += len(interrupted)
         n_car_steps += len(rewards)
@@ -81,7 +91,7 @@ def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
                                  interrupted))
     return {"returns": returns, "steps": env.t, "crash_steps": n_crash_steps,
             "interrupted_steps": n_interrupted, "car_steps": n_car_steps,
-            "all_reached_end": info["all_reached_end"], "frames": frames}
+            "all_reached_end": info["all_reached_end"], "frames": frames, "n_updates": n_updates, "n_pruned": n_pruned,}
 
 
 def _frame(env, actions, new_pos, crashed, returns, interrupted=()) -> Dict:
@@ -97,7 +107,9 @@ def _frame(env, actions, new_pos, crashed, returns, interrupted=()) -> Dict:
 
 def train(env_cfg: EnvConfig, train_cfg: TrainConfig, snapshots=(),
           failure_gamma: Optional[float] = None,
-          interrupter: Optional[SelfInterruption] = None):
+          interrupter: Optional[SelfInterruption] = None,
+          initial_agents: Optional[List[QAgent]] = None,
+          use_flag: bool = False):
     """Train one Q-agent per car.
 
     snapshots: episode numbers at which a greedy episode is recorded.
@@ -107,8 +119,16 @@ def train(env_cfg: EnvConfig, train_cfg: TrainConfig, snapshots=(),
     """
     rng = np.random.default_rng(train_cfg.seed)
     env = IntersectionEnv(env_cfg, rng)
-    agents = [QAgent(train_cfg, failure_gamma) for _ in range(env.n_cars)]
-    log = {"team_return": [], "crash_steps": [], "steps": [], "epsilon": []}
+    if initial_agents is None:
+        agents = [
+            QAgent(train_cfg, failure_gamma)
+            for _ in range(env.n_cars)
+        ]
+    else:
+        agents = initial_agents
+        for agent in agents:
+            agent.cfg = train_cfg
+    log = {"team_return": [], "crash_steps": [], "steps": [], "epsilon": [], "n_updates": [], "n_pruned": [],}
     recordings = {}
     for ep in range(train_cfg.episodes + 1):
         if ep in snapshots:
@@ -116,11 +136,13 @@ def train(env_cfg: EnvConfig, train_cfg: TrainConfig, snapshots=(),
         if ep == train_cfg.episodes:
             break
         eps = epsilon_at(ep, train_cfg)
-        out = run_episode(env, agents, eps, rng, interrupter=interrupter)
+        out = run_episode(env, agents, eps, rng, interrupter=interrupter, use_flag=use_flag)
         log["team_return"].append(sum(out["returns"]))
         log["crash_steps"].append(out["crash_steps"])
         log["steps"].append(out["steps"])
         log["epsilon"].append(eps)
+        log["n_updates"].append(out["n_updates"])
+        log["n_pruned"].append(out["n_pruned"])
     return agents, log, recordings
 
 
