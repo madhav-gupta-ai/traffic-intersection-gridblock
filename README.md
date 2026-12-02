@@ -113,18 +113,3 @@ Each car predicts the probability of a crash for each of its actions, using its 
 | ![Car 2 is interrupted and brakes before the intersection](assets/self_interruption.gif) | ![Comparison of greedy episodes](assets/interruption_comparison.png) |
 
 Braking until the car stops whenever a crash is predicted makes crashes more frequent in this environment, because a stopped car on or before the intersection is hit. Interrupting only when braking is predicted safer gives more crash-free episodes (55% against 49% in one run with 100,000 training episodes).
-
-## Two-lane intersection and independent DQN
-
-A second environment has two lanes in opposite directions on each road and 12 cars. Each car learns with its own DQN and observes the full grid. Four cars are solved (98.5% of layouts with no crash); 12 cars are not (22% after 40,000 episodes). Full description, settings and results: [docs/dqn_full_grid.md](docs/dqn_full_grid.md).
-
-```
-python -m tests.test_lane_env        # checks of the lane environment and the DQN
-python -m src.run_dqn two_lane_4     # about 17 minutes on a laptop CPU
-```
-
-This part needs PyTorch (`torch` in `requirements.txt`). The tabular experiments above do not use it.
-
-| Trained cars, 4 cars | Trained cars, 12 cars |
-|:---:|:---:|
-| ![Two lanes, 4 cars](assets/dqn/two_lane_4_trained.gif) | ![Two lanes, 12 cars](assets/dqn/two_lane_12_long_trained.gif) |
