@@ -35,6 +35,7 @@ EXPERIMENTS = {
     "two_lane_12_fixed_view": ({}, dict(rotate_view=False)),
     "two_lane_12_seed1": ({}, dict(seed=1)),
     "two_lane_12_seed2": ({}, dict(seed=2)),
+    "two_lane_12_long": ({}, dict(episodes=40000, epsilon_decay_episodes=32000)),
 }
 
 
@@ -100,7 +101,7 @@ def main(name: str) -> None:
         "untrained": evaluate(env_cfg, untrained, EVAL_EPISODES, **ev),
         "always_accelerate": evaluate(env_cfg, agents, EVAL_EPISODES, always_accelerate=True, **ev),
     }
-    if name == "two_lane_12":
+    if name in ("two_lane_12", "two_lane_12_long"):
         # Fewer cars than during training: cars 0..7 keep their networks, cars 8..11 are absent.
         fewer = LaneEnvConfig(**dict(env_kwargs, n_cars=8))
         metrics["trained_8_cars"] = evaluate(fewer, agents, EVAL_EPISODES, **ev)
@@ -110,9 +111,10 @@ def main(name: str) -> None:
         json.dump(metrics, f, indent=2)
     for key, value in metrics.items():
         if isinstance(value, dict) and "crash_free" in value:
-            print("%-26s team return %7.2f, crash-free %5.1f%%, all reached end %5.1f%%, length %5.2f" % (
-                key, value["team_return"], 100 * value["crash_free"],
-                100 * value["all_reached_end"], value["steps"]))
+            print("%-26s team return %7.2f, crash-free %5.1f%%, crash steps %5.2f, "
+                  "all reached end %5.1f%%, length %5.2f" % (
+                      key, value["team_return"], 100 * value["crash_free"], value["crash_steps"],
+                      100 * value["all_reached_end"], value["steps"]))
     print("training took %.1f minutes" % minutes)
 
     record_videos(env_cfg, agents, cfg.rotate_view, out_dir, "trained", "Trained (greedy actions)", cfg.seed + 1)

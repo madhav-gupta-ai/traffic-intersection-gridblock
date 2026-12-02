@@ -186,5 +186,6 @@ def evaluate(env_cfg: LaneEnvConfig, agents: IndependentDQN, episodes: int, seed
             for _ in range(episodes)]
     return {"team_return": float(np.mean([sum(o["returns"]) for o in outs])),
             "crash_free": float(np.mean([o["crash_steps"] == 0 for o in outs])),
+            "crash_steps": float(np.mean([o["crash_steps"] for o in outs])),
             "all_reached_end": float(np.mean([o["all_reached_end"] for o in outs])),
             "steps": float(np.mean([o["steps"] for o in outs]))}
