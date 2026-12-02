@@ -15,9 +15,10 @@ from .q_learning import QAgent, train, evaluate
 
 
 CHECKPOINT = Path("outputs/no_interruption")
-OUT = Path("outputs/comparison")
+OUT = Path("outputs/comparison_50000")
 
-ADDITIONAL_EPISODES = 100
+ADDITIONAL_EPISODES = 50000
+CHECKPOINT_INTERVAL = 10000
 EVAL_EPISODES = 2000
 SEED = 1
 THETA = 0.9
@@ -70,6 +71,23 @@ def run_method(method):
     tables, env_cfg, pretrained_cfg = load_checkpoint(
         CHECKPOINT
     )
+
+    def save_checkpoint(episode, agents):
+        if episode % CHECKPOINT_INTERVAL != 0:
+            return
+
+        path = OUT / method / "checkpoints"
+        path.mkdir(parents=True, exist_ok=True)
+
+        with open(path / f"q_tables_{episode}.pkl", "wb") as f:
+            pickle.dump(
+                [dict(agent.q) for agent in agents], f
+            )
+
+        print(
+            f"[{method}] Checkpoint saved: {episode}",
+            flush=True,
+        )
 
     train_cfg = replace(
         pretrained_cfg,
@@ -125,6 +143,7 @@ def run_method(method):
         detector=detector,
         pruning=pruning,
         threshold=THRESHOLD,
+        checkpoint_callback=save_checkpoint,
     )
 
     elapsed = time.perf_counter() - start
@@ -223,6 +242,7 @@ def compare_policies():
         gc.collect()
 
     return results
+
 
 
 def main():

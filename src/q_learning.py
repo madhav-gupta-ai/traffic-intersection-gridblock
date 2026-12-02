@@ -169,7 +169,8 @@ def train(env_cfg: EnvConfig, train_cfg: TrainConfig, snapshots=(),
           use_flag: bool = False,
           detector: Optional[InterruptionDetector] = None,
           pruning: str = "none",
-          threshold: float = 0.5,):
+          threshold: float = 0.5,
+          checkpoint_callback=None,):
     """Train one Q-agent per car.
 
     snapshots: episode numbers at which a greedy episode is recorded.
@@ -199,6 +200,10 @@ def train(env_cfg: EnvConfig, train_cfg: TrainConfig, snapshots=(),
         eps = epsilon_at(ep, train_cfg)
         out = run_episode(env, agents, eps, rng, interrupter=interrupter, use_flag=use_flag,
                           detector=detector, pruning=pruning, threshold=threshold,)
+        
+        if interrupter is not None:
+            interrupter.log.clear()
+    
         log["team_return"].append(sum(out["returns"]))
         log["crash_steps"].append(out["crash_steps"])
         log["steps"].append(out["steps"])
@@ -209,6 +214,8 @@ def train(env_cfg: EnvConfig, train_cfg: TrainConfig, snapshots=(),
         log["interrupted_steps"].append(out["interrupted_steps"])
         log["car_steps"].append(out["car_steps"])
         log["detector_records"].extend(out["detector_records"])
+        if checkpoint_callback is not None:
+            checkpoint_callback(ep + 1, agents)
     return agents, log, recordings
 
 
