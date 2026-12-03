@@ -21,12 +21,12 @@ Dynamics, crash rule and reward are the same as in [src/intersection_env.py](../
 | Lanes | 2: up, right | 4: north, west, south, east (right-hand traffic) |
 | Cells per lane | 11 | 12 |
 | Intersection | 1 cell (index 5) | 2 × 2 cells. A lane crosses the lane from its left at index 5 and the lane from its right at index 6 |
-| Cars, release times | 5 cars, 0..4 | 12 cars, 0..7 (4 cars in one experiment) |
+| Cars, release times | 5 cars, 0..4 | 12 cars, 0..7 (4 or 8 cars in some experiments) |
 
 - Every car draws a random lane and a random release time at the start of an episode. Two cars in the same lane never have the same release time.
 - There are no lane changes.
 - Actions: accelerate, brake, idle. Velocity between 0 and 2.
-- Reward: number of cells travelled, minus 8 at every step in a crash. Every car travels (cells per lane − 1) cells, so the maximum team return is 50 (5 cars, one lane), 44 (4 cars, two lanes) or 132 (12 cars, two lanes).
+- Reward: number of cells travelled, minus 8 at every step in a crash. Every car travels (cells per lane − 1) cells, so the maximum team return is 50 (5 cars, one lane), 44, 88 or 132 (4, 8 or 12 cars, two lanes).
 - The episode ends when all cars reached the end of their lane, or after 40 steps.
 
 ## Observation: the list of all cars
@@ -90,11 +90,13 @@ All numbers use greedy actions ($\epsilon = 0$, no learning) on 2,000 new random
 |---|---:|---:|---:|
 | One lane per road, 5 cars | 62.5% | 74.5% | 12.7% |
 | Two lanes per road, 4 cars | 74.1% | 90.7% | 67.0% |
+| Two lanes per road, 8 cars | 6.6% | 6.7% | 12.2% |
 | Two lanes per road, 12 cars | 0.0% | 0.1% | 0.4% |
 
 (crash-free episodes)
 
-- Re-orientation helps with 5 and 4 cars: 12 and 17 more points of crash-free episodes. It makes no difference with 12 cars, where both versions fail.
+- Re-orientation helps with 5 and 4 cars: 12 and 17 more points of crash-free episodes.
+- With 8 and 12 cars both versions fail: the trained cars are worse than "always accelerate". With 8 cars, re-orientation gives fewer crash steps and a higher team return, but not more crash-free episodes.
 - This is one seed per line. The differences with 5 and 4 cars are large, but not checked over several seeds.
 
 ### One lane per road, 5 cars
@@ -131,6 +133,20 @@ For comparison (other code, same environment): the Q-table with the same informa
 
 ![Learning curves, two lanes, 4 cars, re-orientation on](../assets/dqn/two_lane_4_reorient_curves.png)
 
+### Two lanes per road, 8 cars
+
+| | Crash-free | Team return (max 88) | Crash steps per episode | All reach the end | Steps |
+|---|---:|---:|---:|---:|---:|
+| `reorient=False` | 6.6% | 12.4 | 4.10 | 68.0% | 24.0 |
+| `reorient=True` | 6.7% | 24.3 | 3.56 | 85.5% | 20.1 |
+| Untrained network | 2.1% | −232.4 | 15.63 | 0% | 40.0 |
+| Always accelerate | 12.2% | 62.4 | 1.52 | 100% | 12.6 |
+
+- 8 cars are not learned. The trained cars crash at more than twice as many steps as "always accelerate", and often a car stops and does not reach the end within 40 steps.
+- Re-orientation helps a little: fewer crash steps (3.56 against 4.10), and more episodes where all cars reach the end (85.5% against 68.0%).
+
+![Two lanes, 8 cars, re-orientation on](../assets/dqn/two_lane_8_reorient_trained.gif)
+
 ### Two lanes per road, 12 cars
 
 | | Crash-free | Team return (max 132) | Crash steps per episode | All reach the end | Steps |
@@ -166,7 +182,7 @@ The full grid learns better in all three cases. A possible reason (not tested): 
 - One seed per experiment. No hyperparameter was tuned for this observation: the settings are those of the full-grid DQN.
 - Positions and velocities are given as raw numbers (from −2 to 11), not scaled.
 - The number of cars is fixed: a network trained with 12 cars cannot be used with 8 cars, because the input size depends on the number of cars.
-- Training time on a laptop CPU, six runs in parallel: 33 to 37 minutes for 4 and 5 cars, 81 to 83 minutes for 12 cars.
+- Training time on a laptop CPU: 33 to 37 minutes for 4 and 5 cars (six runs in parallel), 34 to 35 minutes for 8 cars (two runs in parallel), 81 to 83 minutes for 12 cars (six runs in parallel).
 
 ## Usage
 
@@ -191,6 +207,8 @@ Experiments in [src/run_dqn.py](../src/run_dqn.py) (each one trains 20,000 episo
 | `one_lane_5_reorient` | one lane per road, 5 cars | True |
 | `two_lane_4` | two lanes per road, 4 cars | False |
 | `two_lane_4_reorient` | two lanes per road, 4 cars | True |
+| `two_lane_8` | two lanes per road, 8 cars | False |
+| `two_lane_8_reorient` | two lanes per road, 8 cars | True |
 | `two_lane_12` | two lanes per road, 12 cars | False |
 | `two_lane_12_reorient` | two lanes per road, 12 cars | True |
 
@@ -204,10 +222,10 @@ Each run writes to `outputs/dqn/<name>/`:
 | `trained_1.gif`, `trained_2.gif` | greedy episodes of the trained cars on new random layouts |
 | `random_1.gif` | an episode before training |
 
-To add an experiment, add a line to `EXPERIMENTS` in [src/run_dqn.py](../src/run_dqn.py): a name, then the `LaneEnvConfig` settings and the `DQNConfig` settings that differ from the defaults. For example, re-orientation with 8 cars and 40,000 episodes:
+To add an experiment, add a line to `EXPERIMENTS` in [src/run_dqn.py](../src/run_dqn.py): a name, then the `LaneEnvConfig` settings and the `DQNConfig` settings that differ from the defaults. For example, re-orientation with 6 cars and 40,000 episodes:
 
 ```python
-"two_lane_8_reorient": (dict(n_cars=8), dict(reorient=True, episodes=40000, epsilon_decay_episodes=32000)),
+"two_lane_6_reorient_long": (dict(n_cars=6), dict(reorient=True, episodes=40000, epsilon_decay_episodes=32000)),
 ```
 
 From Python:

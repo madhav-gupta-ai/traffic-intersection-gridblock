@@ -129,4 +129,5 @@ This part needs PyTorch (`torch` in `requirements.txt`). The tabular experiments
 |---|---:|---:|
 | One lane per road, 5 cars | 62.5% | 74.5% |
 | Two lanes per road, 4 cars | 74.1% | 90.7% |
+| Two lanes per road, 8 cars | 6.6% | 6.7% |
 | Two lanes per road, 12 cars | 0.0% | 0.1% |

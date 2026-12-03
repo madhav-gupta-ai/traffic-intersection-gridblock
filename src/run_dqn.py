@@ -33,6 +33,8 @@ EXPERIMENTS = {
     "one_lane_5_reorient":  (ONE_LANE, dict(reorient=True)),
     "two_lane_4":           (dict(n_cars=4), {}),
     "two_lane_4_reorient":  (dict(n_cars=4), dict(reorient=True)),
+    "two_lane_8":           (dict(n_cars=8), {}),
+    "two_lane_8_reorient":  (dict(n_cars=8), dict(reorient=True)),
     "two_lane_12":          ({}, {}),
     "two_lane_12_reorient": ({}, dict(reorient=True)),
 }
