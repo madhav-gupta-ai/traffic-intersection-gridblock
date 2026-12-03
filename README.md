@@ -114,4 +114,4 @@ Each car predicts the probability of a crash for each of its actions, using its 
 
 ![Comparison of greedy episodes without interruptions and with each kind of interruption](assets/interruption_comparison.png)
 
-In one run with 100,000 training episodes, braking until the car stops whenever a crash is predicted makes crashes more frequent, because a stopped car on or before the intersection is hit; interrupting only when braking is predicted safer avoids most of that harm (50% crash-free against 49%). Velocity-based interruptions cause the most crashes (5% of episodes crash-free): a car braking at full speed is often hit from behind by the car following it.
+With the default 300,000 training episodes, every kind of interruption makes crashes more frequent. Braking until the car stops whenever a crash is predicted lowers the crash-free episodes from 91% to 77%, because a stopped car on or before the intersection is hit; interrupting only when braking is predicted safer reduces that harm (86%). Velocity-based interruptions cause the most crashes (8% of episodes crash-free): a car braking at full speed is often hit from behind by the car following it.

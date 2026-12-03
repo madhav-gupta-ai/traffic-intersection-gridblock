@@ -125,27 +125,28 @@ interrupter.log    # true flags, initiations, predictions and outcomes, one entr
 
 ## Results
 
-Five cars, 100,000 training episodes without interruptions, $\theta = 0.9$, $\tau = 0.2$, velocity defaults ($x_0 = 0.5$, $a = 0.5$, $b = 0$), 300 greedy episodes per setting on new random layouts, seed 0:
+Five cars, 300,000 training episodes without interruptions (the default `TrainConfig`), $\theta = 0.9$, $\tau = 0.2$, velocity defaults ($x_0 = 0.5$, $a = 0.5$, $b = 0$), 300 greedy episodes per setting on new random layouts, seed 0:
 
 ![Comparison of greedy episodes without interruptions and with each kind of interruption](../assets/interruption_comparison.png)
 
 | Greedy episodes | Crash-free | Crash steps per episode | Team return | Length | Steps interrupted | Steps overridden |
 |---|---:|---:|---:|---:|---:|---:|
-| No interruption | 49.3% | 1.14 | 30.2 | 13.8 | 0% | 0% |
-| Failure-based, one-step predictor | 42.7% | 2.94 | −1.0 | 17.6 | 8.0% | 5.7% |
-| Failure-based only if braking is safer, one-step predictor | 50.3% | 1.57 | 23.4 | 16.0 | 4.2% | 3.8% |
-| Failure-based, failure-table predictor | 46.0% | 1.31 | 27.0 | 14.0 | 0.1% | 0.1% |
-| Velocity-based | 5.0% | 4.65 | −37.2 | 18.4 | 14.3% | 9.8% |
+| No interruption | 90.7% | 0.19 | 46.8 | 12.7 | 0% | 0% |
+| Failure-based, one-step predictor | 76.7% | 1.00 | 33.2 | 14.5 | 3.5% | 2.6% |
+| Failure-based only if braking is safer, one-step predictor | 85.7% | 0.32 | 44.7 | 13.8 | 1.9% | 1.7% |
+| Failure-based, failure-table predictor | 86.0% | 0.30 | 45.0 | 13.1 | 0.2% | 0.2% |
+| Velocity-based | 8.0% | 4.23 | −27.3 | 18.0 | 15.1% | 10.4% |
 
 *Steps overridden* counts the steps where the executed action differs from the chosen one; an interrupted car that had chosen to brake anyway is interrupted but not overridden.
 
-- Braking until velocity 0 whenever a crash is predicted makes crashes more frequent. A stopped car occupies its cell, so a car that stops on or just before the intersection is hit, and the other cars never met a stopped car there during training.
-- Starting the failure-based part only when braking is predicted safer avoids most of that harm (50.3% crash-free against 49.3% without interruptions, with longer episodes).
-- The failure table rarely starts an interruption at $\tau = 0.2$, because its predictions are low (see below).
-- Velocity-based interruptions cause the most crashes: only 5.0% of episodes are crash-free. They start when a car drives at full speed, which is often when another car follows it closely at full speed on the same road; the braking car is then hit from behind (second video). The cars were trained without interruptions and never learned to expect a car ahead to brake.
+- Every kind of interruption makes crashes more frequent than no interruption.
+- Braking until velocity 0 whenever a crash is predicted lowers the crash-free rate from 90.7% to 76.7% and multiplies the crash steps by five. A stopped car occupies its cell, so a car that stops on or just before the intersection is hit, and the other cars never met a stopped car there during training.
+- Starting the interruption only when braking is predicted safer reduces that harm (85.7% crash-free) but does not remove it.
+- The failure table rarely starts an interruption at $\tau = 0.2$ (0.2% of steps).
+- Velocity-based interruptions cause the most crashes: only 8.0% of episodes are crash-free. They start when a car drives at full speed, which is often when another car follows it closely at full speed on the same road; the braking car is then hit from behind (second video). The cars were trained without interruptions and never learned to expect a car ahead to brake.
 
 ![Predicted crash probability against observed crash frequency](../assets/failure_calibration.png)
 
-- The one-step predictor is close to the diagonal but predicts slightly too much: steps it puts at about 33% risk crash 21% of the time, those at 82% about 64%, and even "certain" crashes happen 81% of the time. Each car predicts the others with its own Q-table, while they act with theirs; the tables are learned separately, so they do not agree everywhere.
-- The failure table predicts too little: steps it puts at 13% risk crash 33% of the time, those at 27% about 63%. Its values are discounted over several steps and come from a table that is still sparse after 100,000 episodes, so it needs a lower threshold or longer training.
-- These numbers come from a single run with 300 evaluation episodes per setting; differences of a few percentage points are within noise.
+- The one-step predictor predicts too much: steps it puts at about 33% risk crash 14% of the time, those at 62% about 39%, and "certain" crashes (100%) happen 62% of the time. Each car predicts the others with its own Q-table, while they act with theirs; the tables are learned separately, so they do not agree everywhere.
+- The failure table is close to the diagonal at low risk (about 13% predicted and observed) and predicts too little above it (28% predicted, 41% observed, from about 20 car steps).
+- These numbers come from a single run with 300 evaluation episodes per setting. Differences of about 3 points (near 90% crash-free) to 6 points (near 50%) are within noise. Over 2,000 greedy episodes, the same trained cars are crash-free in 83.9% of episodes (README), so the 300 layouts used here are easier than average; all settings use the same layouts, so the comparison between them is fair.
