@@ -98,6 +98,49 @@ for cfg in (InterruptConfig(theta=1.0, tau=0.6, predictor="table"),
     assert SelfInterruption(cfg).override(env, [agent] + [None] * 3, actions, 0.0, rng) == set()
     assert actions == {0: IDLE}
 
+# Velocity-based initiation, x = v / max_velocity (max_velocity = 2): 0 at or below the
+# threshold, then a * x + b clipped to [0, 1].
+inter = SelfInterruption(InterruptConfig(velocity_threshold=0.5, velocity_a=0.5, velocity_b=0.0))
+assert [inter.velocity_initiation(v, 2) for v in (0, 1, 2)] == [0.0, 0.0, 0.5]
+inter = SelfInterruption(InterruptConfig(velocity_threshold=0.0, velocity_a=2.0, velocity_b=-0.5))
+assert [inter.velocity_initiation(v, 2) for v in (0, 1, 2)] == [0.0, 0.5, 1.0]
+
+# Velocity mode: the fast car (v = 2) is interrupted, the moderate one (v = 1) is not, and no
+# crash prediction is made (agents are not even needed).
+env = make([0, 0, None, None], [2, 1, 0, 0])
+cfg = InterruptConfig(initiation="velocity", theta=1.0, velocity_threshold=0.5,
+                      velocity_a=1.0, velocity_b=0.0)
+inter = SelfInterruption(cfg)
+actions = {0: ACCELERATE, 1: IDLE}
+assert inter.override(env, [None] * 4, actions, 0.0, rng) == {0}
+assert actions == {0: BRAKE, 1: IDLE} and inter.log[0]["p_executed"] is None
+inter.record_outcome(env.step(actions)[3]["crashed"])
+actions = {0: ACCELERATE, 1: IDLE}                    # car 0: v = 1, still braking until 0
+assert inter.override(env, [None] * 4, actions, 0.0, rng) == {0} and actions[0] == BRAKE
+
+# No interruption starts at velocity 0, even when the chosen action looks dangerous:
+# braking would only hold the car in place (two stopped cars on one cell crash every step).
+env = make([0, None, None, None], [0, 0, 0, 0])
+agent = QAgent(TrainConfig(), failure_gamma=0.9)
+agent.failure.table[env.observation(0)] = np.array([0.9, 0.9, 0.9])
+actions = {0: ACCELERATE}
+inter = SelfInterruption(InterruptConfig(theta=1.0, tau=0.2, predictor="table"))
+assert inter.override(env, [agent] + [None] * 3, actions, 0.0, rng) == set()
+assert actions[0] == ACCELERATE and not inter.log[-1]["overridden"]
+
+# An interruption that starts when the car already chose BRAKE is not an override.
+inter = SelfInterruption(InterruptConfig(initiation="velocity", theta=1.0, velocity_a=1.0))
+env = make([0, None, None, None], [2, 0, 0, 0])
+assert inter.override(env, [None] * 4, {0: BRAKE}, 0.0, rng) == {0}
+assert inter.log[-1]["interrupted"] and not inter.log[-1]["overridden"]
+
+# only_if_safer does not apply to velocity-based interruptions (the driver's decision,
+# no prediction is made).
+env = make([0, None, None, None], [2, 0, 0, 0])
+cfg = InterruptConfig(initiation="velocity", theta=1.0, only_if_safer=True,
+                      velocity_threshold=0.5, velocity_a=1.0, velocity_b=0.0)
+assert SelfInterruption(cfg).override(env, [None] * 4, {0: IDLE}, 0.0, rng) == {0}
+
 # End to end: training with failure tables, then greedy episodes with each predictor,
 # a recorded episode, and the two charts.
 small = EnvConfig(n_cars=2, release_time_max=1)
@@ -107,7 +150,10 @@ results = {"none": evaluate(small, agents, 5, seed=2)}
 for predictor in ("one_step", "rollout", "table"):
     results[predictor] = evaluate(small, agents, 5, seed=2,
                                   interrupter=SelfInterruption(replace(cfg, predictor=predictor)))
-    assert 0.0 <= results[predictor]["interrupted"] <= 1.0
+    assert 0.0 <= results[predictor]["overridden"] <= results[predictor]["interrupted"] <= 1.0
+results["velocity"] = evaluate(small, agents, 5, seed=2,
+                               interrupter=SelfInterruption(replace(cfg, initiation="velocity")))
+assert 0.0 <= results["velocity"]["overridden"] <= results["velocity"]["interrupted"] <= 1.0
 env = IntersectionEnv(small, np.random.default_rng(3))
 watcher = SelfInterruption(replace(cfg, theta=0.0))
 ep = run_episode(env, agents, 0.0, rng, learn=False, record=True, interrupter=watcher)

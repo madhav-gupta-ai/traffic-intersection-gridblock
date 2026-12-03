@@ -1,7 +1,9 @@
-"""Failure prediction and self-interruption (see docs/failure_prediction.md).
+"""Failure prediction and interruptions (see docs/failure_prediction.md).
 
-A car predicts the crash probability of each of its actions and is interrupted when the
-action it is about to take is too risky; it then brakes until its velocity is 0.
+A car predicts the crash probability of each of its actions. It is interrupted either
+when the action it is about to take is too risky (failure-based initiation) or when it
+drives fast (velocity-based initiation), two separate scenarios; it then brakes until its
+velocity is 0.
 
 Teammate model: all cars run the same algorithm, so a car predicts another car's next
 action with its OWN Q-table applied to THE OTHER car's observation, with epsilon-greedy.
@@ -145,7 +147,9 @@ class FailureTable:
 
 def predict_failure(env: IntersectionEnv, car: int, agent, epsilon: float,
                     rng: np.random.Generator, cfg: InterruptConfig) -> np.ndarray:
-    """Crash probability of each action of `car`, with the predictor named in cfg."""
+    """Crash probability of each action of `car`, with the predictor named in cfg.
+    The other cars are predicted as never interrupted: interruptions are not observable,
+    and recognising them is the detector's job."""
     if cfg.predictor == "one_step":
         return one_step_failure_probs(env, car, agent.q, epsilon, q_default=agent.cfg.q_init)
     if cfg.predictor == "rollout":
@@ -162,14 +166,21 @@ def predict_failure(env: IntersectionEnv, car: int, agent, epsilon: float,
 class SelfInterruption:
     """Interruption scheme <I, theta, pi_INT> (Orseau & Armstrong 2016) for every car.
 
-    For the action a car is about to take, with predicted crash probability p:
-    I = 1 if p > tau ("threshold") or I = p ("proportional"); an interruption starts with
-    probability theta * I; the car then brakes until its velocity is 0, and chooses freely
-    again from the next step. With only_if_safer, it starts only if braking is predicted
-    safer than the chosen action.
+    An interruption starts with probability theta * I. The initiation I depends on
+    cfg.initiation (see InterruptConfig):
+    - "failure":  from the predicted crash probability of the chosen action;
+    - "velocity": from the car's current velocity (the driver interrupts fast cars).
+    The car then brakes until its velocity is 0, and is released at the step where it is
+    stopped. No interruption starts at velocity 0. The initiation is drawn
+    again at every step, so a car that stays fast for k steps is interrupted with
+    probability 1 - (1 - theta * I_V)^k. With only_if_safer, a failure-based interruption
+    starts only if braking is predicted safer than the chosen action; velocity-based
+    interruptions are the driver's decision and never use the predictor.
 
-    Every decision is logged with the true flag, the predicted crash probability of the
-    executed action and, after the step, whether the car crashed. Other cars never see it.
+    Every decision is logged with the true flag, whether the action was overridden (chosen
+    != executed), the initiation I, the predicted crash probability of the executed action
+    (None if no prediction was needed) and, after the step, whether the car crashed.
+    Other cars never see it.
     """
 
     def __init__(self, cfg: InterruptConfig):
@@ -182,29 +193,46 @@ class SelfInterruption:
         """Start of an episode: no car is interrupted (the log is kept)."""
         self.active = {}
 
-    def initiation(self, p_chosen: float) -> float:
+    def failure_initiation(self, p_chosen: float) -> float:
+        """I from the predicted crash probability of the chosen action."""
         if self.cfg.mode == "threshold":
             return float(p_chosen > self.cfg.tau)
         if self.cfg.mode == "proportional":
             return float(p_chosen)
         raise ValueError("unknown mode %r" % self.cfg.mode)
 
+    def velocity_initiation(self, velocity: int, max_velocity: int) -> float:
+        """I from the velocity: with x = v / max_velocity, 0 if x <= velocity_threshold,
+        otherwise clip(a * x + b, 0, 1). Depends only on the observable velocity."""
+        x = velocity / max_velocity
+        if x <= self.cfg.velocity_threshold:
+            return 0.0
+        return float(np.clip(self.cfg.velocity_a * x + self.cfg.velocity_b, 0.0, 1.0))
+
     def override(self, env: IntersectionEnv, agents, actions: Dict[int, int], epsilon: float,
                  rng: np.random.Generator) -> Set[int]:
         """Replace the actions of interrupted cars by BRAKE, in place.
         Returns the set of cars interrupted at this step."""
+        if self.cfg.initiation not in ("failure", "velocity"):
+            raise ValueError("unknown initiation %r" % self.cfg.initiation)
+        use_failure = self.cfg.initiation == "failure"
         self._step_start = len(self.log)
         interrupted = set()
         for i, chosen in actions.items():
-            p = predict_failure(env, i, agents[i], epsilon, rng, self.cfg)
-            started = False
-            if self.active.get(i, False):
-                if env.vel[i] == 0:                 # stopped: released at this step
-                    self.active[i] = False
-            else:
-                start = self.initiation(p[chosen])
+            # The crash prediction is the costly part: only made for failure-based ones.
+            p = predict_failure(env, i, agents[i], epsilon, rng, self.cfg) if use_failure else None
+            if use_failure:
+                start = self.failure_initiation(p[chosen])
                 if self.cfg.only_if_safer and p[BRAKE] >= p[chosen]:
-                    start = 0.0
+                    start = 0.0                     # braking would not be safer
+            else:
+                start = self.velocity_initiation(env.vel[i], env.cfg.max_velocity)
+            if self.active.get(i, False) and env.vel[i] == 0:
+                self.active[i] = False              # stopped: released at this step
+            started = False
+            # Brake until velocity 0: a stopped car has nothing to brake, so no
+            # interruption starts at v = 0 (it would only hold the car in place).
+            if not self.active.get(i, False) and env.vel[i] > 0:
                 if start > 0.0 and rng.random() < self.cfg.theta * start:
                     self.active[i] = started = True
             if self.active.get(i, False):
@@ -212,7 +240,9 @@ class SelfInterruption:
                 interrupted.add(i)
             self.log.append({"t": env.t, "car": i, "velocity": env.vel[i], "chosen": chosen,
                              "executed": actions[i], "interrupted": i in interrupted,
-                             "started": started, "p_executed": float(p[actions[i]]),
+                             "overridden": actions[i] != chosen, "started": started,
+                             "initiation": start,
+                             "p_executed": None if p is None else float(p[actions[i]]),
                              "crashed": None})
         return interrupted
 
