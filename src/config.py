@@ -129,7 +129,7 @@ class DQNConfig:
     epsilon_end: float = 0.05
     epsilon_decay_episodes: int = 16000
     # Map re-orientation (see LaneEnv.car_obs).
-    # False: every car numbers the lanes in the same way, as in the Q-table.
     # True : every car numbers the lanes from its own lane, so it always drives in lane 0.
-    reorient: bool = False
+    # False: every car numbers the lanes in the same way, as in the Q-table.
+    reorient: bool = True
     seed: int = 0

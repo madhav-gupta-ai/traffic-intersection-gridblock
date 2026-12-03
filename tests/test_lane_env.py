@@ -77,10 +77,10 @@ def scene(lanes):
     return env
 
 env = scene([N, E, S])
-fixed = env.car_obs().reshape(3, 3, 6).tolist()
+fixed = env.car_obs(reorient=False).reshape(3, 3, 6).tolist()
 assert fixed[0] == [[1, 0, 0, 0, 3, 2], [0, 0, 0, 1, 5, 1], [0, 0, 1, 0, -1, 0]]  # own car first
 assert fixed[1] == [[0, 0, 0, 1, 5, 1], [1, 0, 0, 0, 3, 2], [0, 0, 1, 0, -1, 0]]  # then car-id order
-assert (env.car_obs(reorient=False) == env.car_obs()).all()                      # off by default
+assert (env.car_obs(reorient=True) == env.car_obs()).all()                       # on by default
 # Re-oriented: lanes are numbered from the car's own lane, so every car drives in lane 0.
 rot = env.car_obs(reorient=True).reshape(3, 3, 6).tolist()
 assert rot[0] == fixed[0]                                       # car 0 already drives in lane 0
@@ -90,7 +90,7 @@ assert rot[1] == [[1, 0, 0, 0, 5, 1],                           # own lane -> 0
 # Turning the whole scene by 90 degrees changes the fixed view but not the re-oriented view.
 turned = scene([W, N, E])
 assert (turned.car_obs(reorient=True) == env.car_obs(reorient=True)).all()
-assert not (turned.car_obs() == env.car_obs()).all()
+assert not (turned.car_obs(reorient=False) == env.car_obs(reorient=False)).all()
 # One-lane layout: 2 lanes, so 4 numbers per car.
 assert LaneEnv(LaneEnvConfig(two_lanes=False, road_length=11, n_cars=5)).car_obs().shape == (5, 20)
 

@@ -29,14 +29,14 @@ N_VIDEOS = 2               # greedy episodes of the trained cars that are record
 ONE_LANE = dict(two_lanes=False, road_length=11, n_cars=5, release_time_max=4)
 # name: (environment settings, DQN settings)
 EXPERIMENTS = {
-    "one_lane_5":           (ONE_LANE, {}),
-    "one_lane_5_reorient":  (ONE_LANE, dict(reorient=True)),
-    "two_lane_4":           (dict(n_cars=4), {}),
-    "two_lane_4_reorient":  (dict(n_cars=4), dict(reorient=True)),
-    "two_lane_8":           (dict(n_cars=8), {}),
-    "two_lane_8_reorient":  (dict(n_cars=8), dict(reorient=True)),
-    "two_lane_12":          ({}, {}),
-    "two_lane_12_reorient": ({}, dict(reorient=True)),
+    "one_lane_5":              (ONE_LANE, {}),
+    "one_lane_5_no_reorient":  (ONE_LANE, dict(reorient=False)),
+    "two_lane_4":              (dict(n_cars=4), {}),
+    "two_lane_4_no_reorient":  (dict(n_cars=4), dict(reorient=False)),
+    "two_lane_8":              (dict(n_cars=8), {}),
+    "two_lane_8_no_reorient":  (dict(n_cars=8), dict(reorient=False)),
+    "two_lane_12":             ({}, {}),
+    "two_lane_12_no_reorient": ({}, dict(reorient=False)),
 }
 
 

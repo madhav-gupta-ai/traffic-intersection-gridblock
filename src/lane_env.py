@@ -75,18 +75,18 @@ class LaneEnv:
         return self.lanes[self.lane[car]][self.pos[car]]
 
     # ------------------------------------------------------------------
-    def car_obs(self, reorient: bool = False) -> np.ndarray:
+    def car_obs(self, reorient: bool = True) -> np.ndarray:
         """Observation of every car, shape (n_cars, n_cars * (n_lanes + 2)).
 
         The same information as the Q-table key of src/intersection_env.py:
         the car's own (lane, p, v), then (lane, p, v) of every other car in car-id order.
         Each car is n_lanes + 2 numbers: the lane one-hot, then p, then v.
         A waiting car has p = -1 and a finished car p = -2; its lane is always visible.
-        reorient = False: the lanes have the same numbers for every car.
         reorient = True : lanes are numbered from the observing car's lane,
                           (lane - own lane) modulo n_lanes. This is the map turned so
                           that every car drives in lane 0. It is fixed for a car
                           during an episode, because a car never changes lane.
+        reorient = False: the lanes have the same numbers for every car.
         """
         n_lanes = self.n_lanes
         obs = np.zeros((self.n_cars, self.n_cars, n_lanes + 2), dtype=np.int8)

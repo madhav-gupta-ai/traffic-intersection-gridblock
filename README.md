@@ -116,7 +116,7 @@ Braking until the car stops whenever a crash is predicted makes crashes more fre
 
 ## Independent DQN and a two-lane intersection
 
-Each car can also learn with its own small neural network (DQN) in place of its Q-table. The observation is the same as the Q-table key: the car's own state, then the states of all other cars (in fixed car-id order). The DQN runs on the one-lane intersection or on a larger one with two lanes per road in opposite directions. Map re-orientation (every car sees itself in lane 0) is an option, off by default. Description, usage and results: [docs/dqn.md](docs/dqn.md).
+Each car can also learn with its own small neural network (DQN) in place of its Q-table. The observation is the same as the Q-table key: the car's own state, then the states of all other cars (in fixed car-id order). The DQN runs on the one-lane intersection or on a larger one with two lanes per road in opposite directions. Map re-orientation (every car sees itself in lane 0) is on by default and can be turned off. Description, usage and results: [docs/dqn.md](docs/dqn.md).
 
 ```
 python -m tests.test_lane_env        # checks of the lane environment and the DQN

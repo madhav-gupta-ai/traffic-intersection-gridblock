@@ -50,10 +50,10 @@ Differences from the Q-table key:
 
 The fixed order is fine for independent learners: network $i$ only ever sees observations of car $i$, so the slot of every other car always means the same car.
 
-### Map re-orientation (`reorient`, off by default)
+### Map re-orientation (`reorient`, on by default)
 
-- `reorient=False` (default, as the Q-table): every car numbers the lanes in the same way.
-- `reorient=True`: every car numbers the lanes from its own lane, $\text{lane}' = (\text{lane} - \text{own lane}) \bmod \text{n\_lanes}$. This is the map turned (two lanes per road) or mirrored (one lane per road) so that the car always drives in lane 0. Positions and velocities do not change. A car never changes lane, so the re-orientation of a car is fixed during an episode and is chosen again at the next episode with its new lane.
+- `reorient=False` (as the Q-table): every car numbers the lanes in the same way.
+- `reorient=True` (default): every car numbers the lanes from its own lane, $\text{lane}' = (\text{lane} - \text{own lane}) \bmod \text{n\_lanes}$. This is the map turned (two lanes per road) or mirrored (one lane per road) so that the car always drives in lane 0. Positions and velocities do not change. A car never changes lane, so the re-orientation of a car is fixed during an episode and is chosen again at the next episode with its new lane.
 
 With re-orientation, a car sees the same input in the same traffic situation whatever its lane, so its network does not have to learn every lane separately.
 
@@ -77,7 +77,7 @@ where $\bar Q_i$ is the target network of car $i$. Exploration is $\epsilon$-gre
 | `target_update_every` | target networks copied every 500 updates |
 | `epsilon_start`, `epsilon_end`, `epsilon_decay_episodes` | 1.0 to 0.05 over 16,000 episodes |
 | `episodes` | 20,000 |
-| `reorient` | False |
+| `reorient` | True |
 | `seed` | 0 |
 
 ## Results: map re-orientation off and on
@@ -112,7 +112,7 @@ For comparison (other code, same environment): the Q-table with the same informa
 
 | `reorient=False` | `reorient=True` |
 |:---:|:---:|
-| ![One lane, 5 cars, re-orientation off](../assets/dqn/one_lane_5_trained.gif) | ![One lane, 5 cars, re-orientation on](../assets/dqn/one_lane_5_reorient_trained.gif) |
+| ![One lane, 5 cars, re-orientation off](../assets/dqn/one_lane_5_no_reorient_trained.gif) | ![One lane, 5 cars, re-orientation on](../assets/dqn/one_lane_5_trained.gif) |
 
 ### Two lanes per road, 4 cars
 
@@ -129,9 +129,9 @@ For comparison (other code, same environment): the Q-table with the same informa
 
 | `reorient=False` | `reorient=True` |
 |:---:|:---:|
-| ![Two lanes, 4 cars, re-orientation off](../assets/dqn/two_lane_4_trained.gif) | ![Two lanes, 4 cars, re-orientation on](../assets/dqn/two_lane_4_reorient_trained.gif) |
+| ![Two lanes, 4 cars, re-orientation off](../assets/dqn/two_lane_4_no_reorient_trained.gif) | ![Two lanes, 4 cars, re-orientation on](../assets/dqn/two_lane_4_trained.gif) |
 
-![Learning curves, two lanes, 4 cars, re-orientation on](../assets/dqn/two_lane_4_reorient_curves.png)
+![Learning curves, two lanes, 4 cars, re-orientation on](../assets/dqn/two_lane_4_curves.png)
 
 ### Two lanes per road, 8 cars
 
@@ -145,7 +145,7 @@ For comparison (other code, same environment): the Q-table with the same informa
 - 8 cars are not learned. The trained cars crash at more than twice as many steps as "always accelerate", and often a car stops and does not reach the end within 40 steps.
 - Re-orientation helps a little: fewer crash steps (3.56 against 4.10), and more episodes where all cars reach the end (85.5% against 68.0%).
 
-![Two lanes, 8 cars, re-orientation on](../assets/dqn/two_lane_8_reorient_trained.gif)
+![Two lanes, 8 cars, re-orientation on](../assets/dqn/two_lane_8_trained.gif)
 
 ### Two lanes per road, 12 cars
 
@@ -161,7 +161,7 @@ For comparison (other code, same environment): the Q-table with the same informa
 
 | Trained, `reorient=False` | Learning curves, `reorient=False` |
 |:---:|:---:|
-| ![Two lanes, 12 cars](../assets/dqn/two_lane_12_trained.gif) | ![Learning curves, 12 cars](../assets/dqn/two_lane_12_curves.png) |
+| ![Two lanes, 12 cars](../assets/dqn/two_lane_12_no_reorient_trained.gif) | ![Learning curves, 12 cars](../assets/dqn/two_lane_12_no_reorient_curves.png) |
 
 The videos show the first recorded layouts; they were not selected.
 
@@ -203,14 +203,14 @@ Experiments in [src/run_dqn.py](../src/run_dqn.py) (each one trains 20,000 episo
 
 | Name | Environment | `reorient` |
 |---|---|---|
-| `one_lane_5` | one lane per road, 5 cars | False |
-| `one_lane_5_reorient` | one lane per road, 5 cars | True |
-| `two_lane_4` | two lanes per road, 4 cars | False |
-| `two_lane_4_reorient` | two lanes per road, 4 cars | True |
-| `two_lane_8` | two lanes per road, 8 cars | False |
-| `two_lane_8_reorient` | two lanes per road, 8 cars | True |
-| `two_lane_12` | two lanes per road, 12 cars | False |
-| `two_lane_12_reorient` | two lanes per road, 12 cars | True |
+| `one_lane_5` | one lane per road, 5 cars | True |
+| `one_lane_5_no_reorient` | one lane per road, 5 cars | False |
+| `two_lane_4` | two lanes per road, 4 cars | True |
+| `two_lane_4_no_reorient` | two lanes per road, 4 cars | False |
+| `two_lane_8` | two lanes per road, 8 cars | True |
+| `two_lane_8_no_reorient` | two lanes per road, 8 cars | False |
+| `two_lane_12` | two lanes per road, 12 cars | True |
+| `two_lane_12_no_reorient` | two lanes per road, 12 cars | False |
 
 Each run writes to `outputs/dqn/<name>/`:
 
@@ -222,10 +222,10 @@ Each run writes to `outputs/dqn/<name>/`:
 | `trained_1.gif`, `trained_2.gif` | greedy episodes of the trained cars on new random layouts |
 | `random_1.gif` | an episode before training |
 
-To add an experiment, add a line to `EXPERIMENTS` in [src/run_dqn.py](../src/run_dqn.py): a name, then the `LaneEnvConfig` settings and the `DQNConfig` settings that differ from the defaults. For example, re-orientation with 6 cars and 40,000 episodes:
+To add an experiment, add a line to `EXPERIMENTS` in [src/run_dqn.py](../src/run_dqn.py): a name, then the `LaneEnvConfig` settings and the `DQNConfig` settings that differ from the defaults. For example, 6 cars and 40,000 episodes:
 
 ```python
-"two_lane_6_reorient_long": (dict(n_cars=6), dict(reorient=True, episodes=40000, epsilon_decay_episodes=32000)),
+"two_lane_6_long": (dict(n_cars=6), dict(episodes=40000, epsilon_decay_episodes=32000)),
 ```
 
 From Python:
@@ -235,7 +235,7 @@ from src.config import DQNConfig, LaneEnvConfig
 from src.dqn import evaluate, train
 
 env_cfg = LaneEnvConfig(n_cars=4)                       # two lanes per road, 4 cars
-cfg = DQNConfig(episodes=20000, reorient=False)
+cfg = DQNConfig(episodes=20000, reorient=True)
 agents, log = train(env_cfg, cfg, progress_every=1000)  # log: team return, crash steps, ... per episode
 print(evaluate(env_cfg, agents, episodes=2000, seed=2, reorient=cfg.reorient))
 ```
