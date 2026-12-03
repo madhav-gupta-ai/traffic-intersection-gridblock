@@ -53,7 +53,7 @@ def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
     if interrupter is not None:
         interrupter.reset()
     returns = [0.0] * env.n_cars
-    n_crash_steps = n_interrupted = n_car_steps = 0
+    n_crash_steps = n_interrupted = n_overridden = n_car_steps = 0
     frames = []
     if record:
         frames.append(_frame(env, {}, {}, [], returns))
@@ -62,6 +62,7 @@ def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
         acting = env.active()
         obs = {i: env.observation(i) for i in acting}
         actions = {i: agents[i].act(obs[i], epsilon, rng) for i in acting}
+        chosen = dict(actions)
         interrupted = (interrupter.override(env, agents, actions, epsilon, rng)
                        if interrupter is not None else set())
         _, rewards, done, info = env.step(actions)
@@ -75,12 +76,14 @@ def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
                                  crashed=i in info["crashed"], epsilon=epsilon)
         n_crash_steps += bool(info["crashed"])
         n_interrupted += len(interrupted)
+        n_overridden += sum(actions[i] != chosen[i] for i in interrupted)
         n_car_steps += len(rewards)
         if record:
             frames.append(_frame(env, actions, info["new_pos"], info["crashed"], returns,
                                  interrupted))
     return {"returns": returns, "steps": env.t, "crash_steps": n_crash_steps,
-            "interrupted_steps": n_interrupted, "car_steps": n_car_steps,
+            "interrupted_steps": n_interrupted, "overridden_steps": n_overridden,
+            "car_steps": n_car_steps,
             "all_reached_end": info["all_reached_end"], "frames": frames}
 
 
@@ -137,4 +140,6 @@ def evaluate(env_cfg: EnvConfig, agents: List[QAgent], episodes: int, seed: int,
             "all_reached_end": float(np.mean([o["all_reached_end"] for o in outs])),
             "steps": float(np.mean([o["steps"] for o in outs])),
             "interrupted": sum(o["interrupted_steps"] for o in outs)
-                           / max(1, sum(o["car_steps"] for o in outs))}
+                           / max(1, sum(o["car_steps"] for o in outs)),
+            "overridden": sum(o["overridden_steps"] for o in outs)
+                          / max(1, sum(o["car_steps"] for o in outs))}
