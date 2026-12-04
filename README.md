@@ -113,3 +113,21 @@ Each car predicts the probability of a crash for each of its actions, using its 
 | ![Car 2 is interrupted and brakes before the intersection](assets/self_interruption.gif) | ![Comparison of greedy episodes](assets/interruption_comparison.png) |
 
 Braking until the car stops whenever a crash is predicted makes crashes more frequent in this environment, because a stopped car on or before the intersection is hit. Interrupting only when braking is predicted safer gives more crash-free episodes (55% against 49% in one run with 100,000 training episodes).
+
+## Independent DQN and a two-lane intersection
+
+Each car can also learn with its own small neural network (DQN) in place of its Q-table. The observation is the same as the Q-table key: the car's own state, then the states of all other cars (in fixed car-id order). The DQN runs on the one-lane intersection or on a larger one with two lanes per road in opposite directions. Map re-orientation (every car sees itself in lane 0) is on by default and can be turned off. Description, usage and results: [docs/dqn.md](docs/dqn.md).
+
+```
+python -m tests.test_lane_env        # checks of the lane environment and the DQN
+python -m src.run_dqn two_lane_4     # train, evaluate, write metrics, curves and videos to outputs/dqn/
+```
+
+This part needs PyTorch (`torch` in `requirements.txt`). The tabular experiments above do not use it.
+
+| Crash-free episodes (greedy, 20,000 training episodes) | `reorient=False` | `reorient=True` |
+|---|---:|---:|
+| One lane per road, 5 cars | 62.5% | 74.5% |
+| Two lanes per road, 4 cars | 74.1% | 90.7% |
+| Two lanes per road, 8 cars | 6.6% | 6.7% |
+| Two lanes per road, 12 cars | 0.0% | 0.1% |
