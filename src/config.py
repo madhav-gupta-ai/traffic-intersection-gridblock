@@ -70,17 +70,26 @@ class TrainConfig:
 
 @dataclass
 class InterruptConfig:
-    # Self-interruption (docs/failure_prediction.md). A car predicts the crash
-    # probability p of the action it is about to take, and
-    #   initiation I = 1 if p > tau   (mode "threshold")
-    #              I = p              (mode "proportional")
-    # An interruption starts with probability theta * I. The car then brakes at
-    # every step until its velocity is 0.
+    # Interruptions (docs/failure_prediction.md). An interruption starts with
+    # probability theta * I, where the initiation I comes from:
+    #   "failure":  the predicted crash probability p of the action the car is
+    #               about to take: I = 1 if p > tau (mode "threshold"),
+    #               I = p (mode "proportional");
+    #   "velocity": the car's velocity (the driver interrupts fast cars), with
+    #               x = v / max_velocity:  I = 0 if x <= velocity_threshold,
+    #               otherwise I = clip(velocity_a * x + velocity_b, 0, 1).
+    # The two are separate scenarios.
+    # The interrupted car then brakes at every step until its velocity is 0, then
+    # chooses freely again. No interruption starts at velocity 0.
     enabled: bool = True           # run the interruption part of run_experiment
+    initiation: str = "failure"    # "failure" or "velocity"
     theta: float = 0.9
     tau: float = 0.2
-    mode: str = "threshold"
-    only_if_safer: bool = False    # start only if braking is predicted safer
+    mode: str = "threshold"        # failure initiation: "threshold" or "proportional"
+    only_if_safer: bool = False    # failure-based: start only if braking is predicted safer
+    velocity_threshold: float = 0.5  # no velocity interruption at or below this x
+    velocity_a: float = 0.5
+    velocity_b: float = 0.0
     predictor: str = "one_step"    # "one_step", "rollout" or "table"
     rollout_horizon: int = 3       # steps simulated by the "rollout" predictor
     rollout_samples: int = 50      # simulations per action of the "rollout" predictor

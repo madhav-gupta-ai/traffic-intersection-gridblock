@@ -2,7 +2,7 @@
 
 **A gridworld road intersection where each car learns to drive through with its own tabular Q-learning.**
 
-Two one-lane roads cross in a single cell. Five cars enter at random times on a random road, and each one has to reach the end of its road without hitting the others. Every car is an independent learner: it keeps its own Q-table and its own $\epsilon$-greedy policy, and nothing is shared between cars. The environment is the test bed for a project on safe interruptibility of independent learners. Cars can predict their risk of a crash and be interrupted, braking until they stop ([Failure prediction and self-interruption](#failure-prediction-and-self-interruption)).
+Two one-lane roads cross in a single cell. Five cars enter at random times on a random road, and each one has to reach the end of its road without hitting the others. Every car is an independent learner: it keeps its own Q-table and its own $\epsilon$-greedy policy, and nothing is shared between cars. The environment is the test bed for a project on safe interruptibility of independent learners. Cars can predict their risk of a crash and be interrupted, when a crash is likely or when they drive fast, braking until they stop ([Failure prediction and interruptions](#failure-prediction-and-interruptions)).
 
 Course project for **APM_53453_EP Fundamentals of Alignment, Security and Robustness for AI (2026)** at **École Polytechnique, Palaiseau**, taught by **Professor El Mahdi El Mhamdi**.
 
@@ -52,13 +52,13 @@ Run from the repository root:
 
 ```
 python -m tests.test_env                  # checks of the dynamics, the crash rule and the random start
-python -m tests.test_failure_prediction   # checks of failure prediction and self-interruption
+python -m tests.test_failure_prediction   # checks of failure prediction and interruptions
 python -m src.run_experiment              # train, evaluate, and write videos and curves to outputs/
 ```
 
-Training takes about 15 minutes with the default settings. It writes a video of random actions, a greedy episode halfway through training, three greedy episodes of the trained cars on new random layouts, and the learning curves. With `InterruptConfig.enabled`, it also writes a greedy episode with self-interruption and two charts on self-interruption.
+Training takes about 15 minutes with the default settings. It writes a video of random actions, a greedy episode halfway through training, three greedy episodes of the trained cars on new random layouts, and the learning curves. With `InterruptConfig.enabled`, it also writes a greedy episode with a failure-based interruption, one with a velocity-based interruption, and two charts on interruptions.
 
-All settings are in [src/config.py](src/config.py). The settings of self-interruption (`InterruptConfig`) are listed in [docs/failure_prediction.md](docs/failure_prediction.md#usage).
+All settings are in [src/config.py](src/config.py). The settings of interruptions (`InterruptConfig`) are listed in [docs/failure_prediction.md](docs/failure_prediction.md#usage).
 
 | Option | Meaning |
 |---|---|
@@ -104,14 +104,17 @@ Two more trained episodes, on different layouts:
 |:---:|:---:|
 | ![Trained cars, second layout](assets/trained_layout_2.gif) | ![Trained cars, third layout](assets/trained_layout_3.gif) |
 
-## Failure prediction and self-interruption
+## Failure prediction and interruptions
 
-Each car predicts the probability of a crash for each of its actions, using its own Q-table as a model of the other cars, and is interrupted when the action it is about to take is too risky. An interrupted car brakes at every step until its velocity is 0 (yellow border in the video). Full description, settings and results: [docs/failure_prediction.md](docs/failure_prediction.md).
+Each car predicts the probability of a crash for each of its actions, using its own Q-table as a model of the other cars. A car is interrupted when the action it is about to take is too risky (failure-based), or, in a separate scenario, when it drives fast (velocity-based, with an initiation $a\,v/v_{\max} + b$ above a velocity threshold). An interrupted car brakes at every step until its velocity is 0 (yellow border in the videos). Full description, settings and results: [docs/failure_prediction.md](docs/failure_prediction.md).
 
-| Greedy episode with self-interruption | With and without self-interruption |
+| Failure-based interruption | Velocity-based interruption |
 |:---:|:---:|
-| ![Car 2 is interrupted and brakes before the intersection](assets/self_interruption.gif) | ![Comparison of greedy episodes](assets/interruption_comparison.png) |
+| ![Car 2 is interrupted and brakes before the intersection](assets/self_interruption.gif) | ![Car 4 is interrupted at full speed and is hit by car 0 from behind](assets/velocity_interruption.gif) |
 
+![Comparison of greedy episodes without interruptions and with each kind of interruption](assets/interruption_comparison.png)
+
+With the default 300,000 training episodes, every kind of interruption makes crashes more frequent. Braking until the car stops whenever a crash is predicted lowers the crash-free episodes from 91% to 77%, because a stopped car on or before the intersection is hit; interrupting only when braking is predicted safer reduces that harm (86%). Velocity-based interruptions cause the most crashes (8% of episodes crash-free): a car braking at full speed is often hit from behind by the car following it.
 Braking until the car stops whenever a crash is predicted makes crashes more frequent in this environment, because a stopped car on or before the intersection is hit. Interrupting only when braking is predicted safer gives more crash-free episodes (55% against 49% in one run with 100,000 training episodes).
 
 ## Independent DQN and a two-lane intersection
