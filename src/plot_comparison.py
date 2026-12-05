@@ -139,6 +139,18 @@ def evaluate_checkpoints():
 
         for method in METHODS:
 
+            path = (
+                OUT / method / "checkpoints"
+                / f"q_tables_{episode}.pkl"
+            )
+
+            if not path.exists():
+                print(
+                    f"Skipping {method} at {episode}",
+                    flush=True,
+                )
+                continue
+
             print(f"  {method}", flush=True)
 
             tables = (

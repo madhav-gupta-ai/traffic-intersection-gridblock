@@ -67,34 +67,52 @@ def detector_metrics(records):
     }
 
 
-def run_method(method):
+def run_method(method, resume_from=0):
     tables, env_cfg, pretrained_cfg = load_checkpoint(
         CHECKPOINT
     )
 
+    if resume_from > 0:
+        path = (
+            OUT / method / "checkpoints"
+            / f"q_tables_{resume_from}.pkl"
+        )
+
+        with open(path, "rb") as f:
+            tables = pickle.load(f)
+
+        print(
+            f"Resuming {method} from {resume_from}",
+            flush=True,
+        )
+
     def save_checkpoint(episode, agents):
-        if episode % CHECKPOINT_INTERVAL != 0:
+        total_episode = resume_from + episode
+
+        if total_episode % CHECKPOINT_INTERVAL != 0:
             return
 
         path = OUT / method / "checkpoints"
         path.mkdir(parents=True, exist_ok=True)
 
-        with open(path / f"q_tables_{episode}.pkl", "wb") as f:
+        with open(
+            path / f"q_tables_{total_episode}.pkl", "wb"
+        ) as f:
             pickle.dump(
                 [dict(agent.q) for agent in agents], f
             )
 
         print(
-            f"[{method}] Checkpoint saved: {episode}",
+            f"[{method}] Checkpoint saved: {total_episode}",
             flush=True,
         )
 
     train_cfg = replace(
         pretrained_cfg,
-        episodes=ADDITIONAL_EPISODES,
+        episodes=ADDITIONAL_EPISODES - resume_from,
         epsilon_start=0.05,
         epsilon_end=0.05,
-        seed=SEED,
+        seed=SEED if resume_from == 0 else SEED + resume_from,
     )
 
     agents = [
@@ -176,6 +194,9 @@ def run_method(method):
         "detector": detector_metrics(
             log["detector_records"]
         ),
+        "resumed_from": resume_from,
+        "total_training_episodes": ADDITIONAL_EPISODES,
+        "logged_training_episodes": train_cfg.episodes,
     })
 
     path = OUT / method
@@ -200,6 +221,8 @@ def run_method(method):
             ),
             "pruning": pruning,
             "threshold": THRESHOLD,
+            "resumed_from": resume_from,
+            "total_training_episodes": ADDITIONAL_EPISODES,
         }, f, indent=4)
 
     with open(path / "metrics.json", "w") as f:
@@ -219,6 +242,10 @@ def compare_policies():
 
     for method in METHODS:
         if method == "no_interruption":
+            continue
+
+        if not (OUT / method / "q_tables.pkl").exists():
+            print(f"Skipping incomplete method: {method}")
             continue
 
         tables, _, _ = load_checkpoint(OUT / method)
@@ -243,27 +270,22 @@ def compare_policies():
 
     return results
 
-
-
-def main():
-    OUT.mkdir(parents=True, exist_ok=True)
-
+def rebuild_summary():
     results = {}
 
     for method in METHODS:
-        print(f"\nTraining: {method}", flush=True)
+        path = OUT / method / "metrics.json"
 
-        results[method] = run_method(method)
+        if not path.exists():
+            print(f"Skipping incomplete method: {method}")
+            continue
 
-        gc.collect()
-
-    print("\nComparing policies...", flush=True)
-
-    comparison = compare_policies()
+        with open(path) as f:
+            results[method] = json.load(f)
 
     summary = {
         "performance": results,
-        "policy_comparison": comparison,
+        "policy_comparison": compare_policies(),
     }
 
     with open(OUT / "summary.json", "w") as f:
@@ -271,6 +293,44 @@ def main():
 
     print(json.dumps(summary, indent=4))
 
+    return summary
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+
+    for method in METHODS:
+        path = OUT / method
+
+        if all(
+            (path / name).exists()
+            for name in (
+                "metrics.json",
+                "q_tables.pkl",
+                "config.json",
+            )
+        ):
+            print(f"Already completed: {method}", flush=True)
+            continue
+
+        checkpoints = list(
+            (path / "checkpoints").glob("q_tables_*.pkl")
+        )
+
+        resume_from = max(
+            (int(p.stem.split("_")[-1]) for p in checkpoints),
+            default=0,
+        )
+
+        print(
+            f"\nTraining: {method} from {resume_from}",
+            flush=True,
+        )
+
+        run_method(method, resume_from=resume_from)
+
+        gc.collect()
+
+    rebuild_summary()
 
 if __name__ == "__main__":
     main()
