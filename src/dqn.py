@@ -52,11 +52,21 @@ class ReplayBuffers:
         self.terminal = np.zeros((n, capacity), dtype=np.float32)
         self.size = np.zeros(n, dtype=np.int64)
         self.capacity = capacity
+        self.weight = np.ones((n, capacity), dtype=np.float32)
 
-    def add(self, car, obs, action, reward, next_obs, terminal) -> None:
+    def add(self, car, obs, action, reward, next_obs, terminal, weight=1.0) -> None:
+        if weight <= 0.0:
+            return
+
         k = self.size[car] % self.capacity
-        self.obs[car, k], self.next_obs[car, k] = obs, next_obs
-        self.action[car, k], self.reward[car, k], self.terminal[car, k] = action, reward, terminal
+
+        self.obs[car, k] = obs
+        self.next_obs[car, k] = next_obs
+        self.action[car, k] = action
+        self.reward[car, k] = reward
+        self.terminal[car, k] = terminal
+        self.weight[car, k] = weight
+
         self.size[car] += 1
 
     def sample(self, batch_size: int, rng):
@@ -66,7 +76,7 @@ class ReplayBuffers:
         idx = (rng.random((n, batch_size)) * filled[:, None]).astype(np.int64)
         rows = np.arange(n)[:, None]
         return [torch.from_numpy(a[rows, idx]) for a in
-                (self.obs, self.action, self.reward, self.next_obs, self.terminal)]
+                (self.obs, self.action, self.reward, self.next_obs, self.terminal, self.weight,)]
 
 
 class IndependentDQN:
@@ -87,12 +97,14 @@ class IndependentDQN:
 
     def update(self, rng) -> None:
         cfg = self.cfg
-        obs, action, reward, next_obs, terminal = self.buffers.sample(cfg.batch_size, rng)
+        obs, action, reward, next_obs, terminal, weight = self.buffers.sample(cfg.batch_size, rng)
         q = self.net(obs.float()).gather(2, action.unsqueeze(2)).squeeze(2)
         with torch.no_grad():
             best_next = self.target(next_obs.float()).max(dim=2).values
             target = reward + cfg.gamma * (1.0 - terminal) * best_next
-        loss = F.smooth_l1_loss(q, target, reduction="none").mean(dim=1).sum()
+        loss_per_sample = F.smooth_l1_loss(q, target, reduction="none")
+        #soft pruning
+        loss = (weight * loss_per_sample).mean(dim=1).sum()
         self.optimizer.zero_grad()
         loss.backward()
         self.optimizer.step()
@@ -107,19 +119,33 @@ def epsilon_at(episode: int, cfg: DQNConfig) -> float:
 
 
 def run_episode(env: LaneEnv, agents: IndependentDQN, epsilon: float, rng, reorient: bool,
-                learn: bool = False, record: bool = False, always_accelerate: bool = False) -> Dict:
-    """Play one episode on a new random layout. Returns totals, and the frames if record=True."""
+                learn: bool = False, record: bool = False, always_accelerate: bool = False,
+                interrupter=None, use_flag: bool = False, detector=None,
+                pruning: str = "none") -> Dict:
+    """Play one episode with optional interruption and pruning."""
     env.reset()
+    if interrupter is not None:
+        interrupter.reset()
+    if pruning in ("hard", "soft") and detector is None:
+        raise ValueError("Detector required for detector-based pruning")
+
     returns = [0.0] * env.n_cars
     crash_steps, frames = 0, []
+    n_interrupted = n_overridden = n_car_steps = 0
+    n_pruned = n_stored = 0
+    weight_sum = 0.0
+    detector_records = []
+
     if record:
         frames.append(_frame(env, [], [], returns))
     done = False
+
     while not done:
         obs = env.car_obs(reorient)
         acting = env.active()
         greedy = agents.greedy_actions(obs)
         actions = {}
+
         for i in acting:
             if always_accelerate:
                 actions[i] = ACCELERATE
@@ -127,23 +153,71 @@ def run_episode(env: LaneEnv, agents: IndependentDQN, epsilon: float, rng, reori
                 actions[i] = int(rng.integers(N_ACTIONS))
             else:
                 actions[i] = int(greedy[i])
+
+        # External interruption
+        chosen = dict(actions)
+        interrupted = (interrupter.override(env, agents, actions, epsilon, rng)
+                       if interrupter is not None else set())
+
+        # Interruption detection
+        scores = {}
+        if detector is not None:
+            scores = detector.detect_all(agents, obs, actions)
+            for i, predictions in scores.items():
+                for j, score in predictions.items():
+                    detector_records.append({
+                        "observer": i, "target": j, "score": score,
+                        "executed_action": actions[j], "label": int(j in interrupted),
+                    })
+
         rewards, done, info = env.step(actions)
+        if interrupter is not None:
+            interrupter.record_outcome(info["crashed"])
+
         crash_steps += bool(info["crashed"])
+        n_interrupted += len(interrupted)
+        n_overridden += sum(actions[i] != chosen[i] for i in interrupted)
+        n_car_steps += len(acting)
+
         for i in acting:
             returns[i] += rewards[i]
         if record:
             frames.append(_frame(env, info["crashed"], info["finished"], returns))
+
+        # Learning with pruning
         if learn:
             next_obs = env.car_obs(reorient)
             for i in acting:
+                weight = 1.0
+
+                # Oracle pruning
+                if use_flag:
+                    if interrupted - {i}:
+                        weight = 0.0
+
+                # Detector-based pruning
+                elif pruning in ("hard", "soft"):
+                    weight = detector.weight(scores.get(i, {}), pruning)
+
+                weight_sum += weight
+                if weight <= 0.0:
+                    n_pruned += 1
+                    continue
+
                 agents.buffers.add(i, obs[i], actions[i], rewards[i], next_obs[i],
-                                   env.status[i] == DONE)
+                                   env.status[i] == DONE, weight=weight)
+                n_stored += 1
+
             agents.env_steps += 1
             if (agents.env_steps >= agents.cfg.warmup_steps and agents.buffers.size.min() > 0
                     and agents.env_steps % agents.cfg.update_every == 0):
                 agents.update(rng)
+
     return {"returns": returns, "steps": env.t, "crash_steps": crash_steps,
-            "all_reached_end": info["all_reached_end"], "frames": frames}
+            "all_reached_end": info["all_reached_end"], "frames": frames,
+            "interrupted_steps": n_interrupted, "overridden_steps": n_overridden,
+            "car_steps": n_car_steps, "n_pruned": n_pruned, "n_stored": n_stored,
+            "weight_sum": weight_sum, "detector_records": detector_records}
 
 
 def _frame(env: LaneEnv, crashed, finished, returns) -> Dict:
