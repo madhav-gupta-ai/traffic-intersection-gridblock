@@ -104,3 +104,41 @@ class VideoConfig:
     fps: int = 2                   # time steps per second in the video
     end_hold_frames: int = 4       # repeat the last frame this many times
     dpi: int = 90
+
+
+@dataclass
+class LaneEnvConfig(EnvConfig):
+    # Environment of src/lane_env.py. All EnvConfig fields keep their meaning.
+    # two_lanes = True : each road has two lanes in opposite directions (4 lanes,
+    #                    2 x 2 intersection cells, right-hand traffic).
+    # two_lanes = False: the one-lane roads of src/intersection_env.py (2 lanes).
+    # Each car draws a random lane and a random release time. Two cars in the
+    # same lane never get the same release time.
+    # Needs n_cars <= (number of lanes) * (release_time_max - release_time_min + 1).
+    two_lanes: bool = True
+    road_length: int = 12          # cells per lane (even number if two_lanes)
+    n_cars: int = 12
+    release_time_max: int = 7
+
+
+@dataclass
+class DQNConfig:
+    # Independent DQN (src/dqn.py): one network, replay buffer and target network per car.
+    episodes: int = 20000
+    hidden: int = 128              # units in each of the two hidden layers
+    learning_rate: float = 5e-4    # Adam
+    gamma: float = 0.95            # discount factor
+    batch_size: int = 64
+    buffer_size: int = 20000       # transitions kept per car
+    warmup_steps: int = 2000       # environment steps before the first update
+    update_every: int = 2          # environment steps between two updates
+    target_update_every: int = 500  # updates between two copies to the target networks
+    # epsilon-greedy: linear decay over the first epsilon_decay_episodes episodes.
+    epsilon_start: float = 1.0
+    epsilon_end: float = 0.05
+    epsilon_decay_episodes: int = 16000
+    # Map re-orientation (see LaneEnv.car_obs).
+    # True : every car numbers the lanes from its own lane, so it always drives in lane 0.
+    # False: every car numbers the lanes in the same way, as in the Q-table.
+    reorient: bool = True
+    seed: int = 0
