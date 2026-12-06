@@ -55,17 +55,17 @@ def epsilon_at(episode: int, cfg: TrainConfig) -> float:
 def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
                 learn: bool = True, record: bool = False, layout=None,
                 interrupter: Optional[SelfInterruption] = None, use_flag: bool = False,
-                detector: Optional[InterruptionDetector] = None, pruning: str = "none", threshold: float = 0.5) -> Dict:
+                detector: Optional[InterruptionDetector] = None, pruning: str = "none", threshold: float = 0.5
+                random_pruning_rate=0.0, pruning_rng=None) -> Dict:
     """Play one episode. layout=None draws a random layout.
     interrupter: optional SelfInterruption that may replace chosen actions by BRAKE.
     Returns totals, and the frames if record=True."""
     env.reset(layout)
     n_updates = n_pruned = 0
     weight_sum = 0.0
-    detector_records = []
-
-    if detector is not None:
-        detector.reset()
+    probabilities = {}
+    detector_counts = {"tp": 0, "fp": 0, "tn": 0, "fn": 0}
+    n_oracle_pruned = 0
 
     if pruning not in ("none", "hard", "soft"):
         raise ValueError(f"Unknown pruning mode: {pruning}")
@@ -95,21 +95,21 @@ def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
         interrupted = (interrupter.override(env, agents, actions, epsilon, rng)
                        if interrupter is not None else set())
         probabilities = {}
-
         if detector is not None:
-            probabilities = detector.detect_all(
-                env, agents, actions, epsilon
-            )
-
+            probabilities = detector.detect_all(env, agents, actions, epsilon)
             # Ground truth is used only for evaluation.
-            for i, predictions in probabilities.items():
-                for j, probability in predictions.items():
-                    detector_records.append({
-                        "observer": i,
-                        "target": j,
-                        "probability": probability,
-                        "label": int(j in interrupted),
-                    })
+            for i in acting:
+                score = detector.transition_score(probabilities.get(i, {}))
+                predicted = score >= detector.threshold
+                actual = bool(interrupted - {i})
+                if predicted and actual:
+                    detector_counts["tp"] += 1
+                elif predicted and not actual:
+                    detector_counts["fp"] += 1
+                elif not predicted and actual:
+                    detector_counts["fn"] += 1
+                else:
+                    detector_counts["tn"] += 1
                     
         if isinstance(env, LaneEnv):
             rewards, done, info = env.step(actions)
@@ -119,6 +119,7 @@ def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
             interrupter.record_outcome(info["crashed"])
         for i, r in rewards.items():
             returns[i] += r
+            n_oracle_pruned += int(bool(interrupted - {i}))
 
             if not learn:
                 continue
@@ -129,6 +130,10 @@ def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
             if use_flag:
                 if interrupted - {i}:
                     weight = 0.0
+            
+            # Random pruning
+            elif pruning == "random":
+                weight = float(pruning_rng.random() >= random_pruning_rate)
 
             # Detector-based pruning
             elif pruning in ("hard", "soft"):
@@ -153,10 +158,11 @@ def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
             else:
                 frames.append(_frame(env, actions, info["new_pos"], info["crashed"], returns, interrupted))
     return {"returns": returns, "steps": env.t, "crash_steps": n_crash_steps,
-            "interrupted_steps": n_interrupted, "overridden_steps": n_overridden,
-            "car_steps": n_car_steps,
-            "all_reached_end": info["all_reached_end"], "frames": frames, "n_updates": n_updates, "n_pruned": n_pruned,
-            "weight_sum": weight_sum, "detector_records": detector_records,}
+        "interrupted_steps": n_interrupted, "overridden_steps": n_overridden,
+        "car_steps": n_car_steps, "all_reached_end": info["all_reached_end"],
+        "frames": frames, "n_updates": n_updates, "n_pruned": n_pruned,
+        "weight_sum": weight_sum, "n_oracle_pruned": n_oracle_pruned,
+        "detector_counts": detector_counts}
 
 def _lane_frame(env, crashed, finished, returns, interrupted=()):
     cells = {i: env.cell(i) for i in env.active()}
@@ -177,15 +183,10 @@ def _frame(env, actions, new_pos, crashed, returns, interrupted=()) -> Dict:
             "interrupted": sorted(interrupted)}
 
 
-def train(env_cfg: EnvConfig, train_cfg: TrainConfig, snapshots=(),
-          failure_gamma: Optional[float] = None,
-          interrupter: Optional[SelfInterruption] = None,
-          initial_agents: Optional[List[QAgent]] = None,
-          use_flag: bool = False,
-          detector: Optional[InterruptionDetector] = None,
-          pruning: str = "none",
-          threshold: float = 0.5,
-          checkpoint_callback=None,):
+def train(env_cfg: EnvConfig, train_cfg: TrainConfig, snapshots=(), failure_gamma: Optional[float] = None,
+          interrupter: Optional[SelfInterruption] = None, initial_agents: Optional[List[QAgent]] = None,
+          use_flag: bool = False, detector: Optional[InterruptionDetector] = None,
+          pruning: str = "none", threshold: float = 0.5, checkpoint_callback=None, random_pruning_rate=0.0):
     """Train one Q-agent per car.
 
     snapshots: episode numbers at which a greedy episode is recorded.
@@ -194,6 +195,7 @@ def train(env_cfg: EnvConfig, train_cfg: TrainConfig, snapshots=(),
     Returns (agents, log, recordings).
     """
     rng = np.random.default_rng(train_cfg.seed)
+    pruning_rng = np.random.default_rng(train_cfg.seed + 10000)
     env = make_env(env_cfg, rng)
     if initial_agents is None:
         agents = [
@@ -204,12 +206,14 @@ def train(env_cfg: EnvConfig, train_cfg: TrainConfig, snapshots=(),
         agents = initial_agents
         for agent in agents:
             agent.cfg = train_cfg
-    log = {"team_return": [], "crash_steps": [], "steps": [], "epsilon": [], "n_updates": [], "n_pruned": [],
-           "weight_sum": [], "interrupted_steps": [], "car_steps": [], "detector_records": [],}
+    log = {"team_return": [], "crash_steps": [], "steps": [], "epsilon": [], "n_updates": [], "n_pruned": [], "weight_sum": [],
+       "interrupted_steps": [], "overridden_steps": [], "car_steps": [], "all_reached_end": [], "n_oracle_pruned": [],
+       "tp": [], "fp": [], "tn": [], "fn": []}
     recordings = {}
     for ep in range(train_cfg.episodes + 1):
         if ep in snapshots:
-            recordings[ep] = run_episode(env, agents, 0.0, rng, learn=False, record=True)
+            recordings[ep] = run_episode(env, agents, 0.0, rng, learn=False, record=True, 
+                                         random_pruning_rate=random_pruning_rate, pruning_rng=pruning_rng,)
         if ep == train_cfg.episodes:
             break
         eps = epsilon_at(ep, train_cfg)
@@ -228,7 +232,11 @@ def train(env_cfg: EnvConfig, train_cfg: TrainConfig, snapshots=(),
         log["weight_sum"].append(out["weight_sum"])
         log["interrupted_steps"].append(out["interrupted_steps"])
         log["car_steps"].append(out["car_steps"])
-        log["detector_records"].extend(out["detector_records"])
+        log["overridden_steps"].append(out["overridden_steps"])
+        log["all_reached_end"].append(out["all_reached_end"])
+        log["n_oracle_pruned"].append(out["n_oracle_pruned"])
+        for key in ("tp", "fp", "tn", "fn"):
+            log[key].append(out["detector_counts"][key])
         if checkpoint_callback is not None:
             checkpoint_callback(ep + 1, agents)
     return agents, log, recordings
