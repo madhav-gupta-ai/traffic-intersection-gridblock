@@ -197,7 +197,11 @@ Run from the repository root:
 ```
 python -m tests.test_lane_env              # checks of the lane environment and the DQN
 python -m src.run_dqn two_lane_4           # train, evaluate, write metrics, curves and videos
+python -m src.run_dqn two_lane_4 --interruptions          # also evaluate interruptions
+python -m src.run_dqn two_lane_4 --interruptions --load   # interruptions with the saved model.pt
 ```
+
+Failure prediction and interruptions with DQN cars are described in [docs/failure_prediction.md](failure_prediction.md#q-table-and-dqn-cars).
 
 Experiments in [src/run_dqn.py](../src/run_dqn.py) (each one trains 20,000 episodes):
 

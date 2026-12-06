@@ -115,7 +115,8 @@ Each car predicts the probability of a crash for each of its actions, using its 
 ![Comparison of greedy episodes without interruptions and with each kind of interruption](assets/interruption_comparison.png)
 
 With the default 300,000 training episodes, every kind of interruption makes crashes more frequent. Braking until the car stops whenever a crash is predicted lowers the crash-free episodes from 91% to 77%, because a stopped car on or before the intersection is hit; interrupting only when braking is predicted safer reduces that harm (86%). Velocity-based interruptions cause the most crashes (8% of episodes crash-free): a car braking at full speed is often hit from behind by the car following it.
-Braking until the car stops whenever a crash is predicted makes crashes more frequent in this environment, because a stopped car on or before the intersection is hit. Interrupting only when braking is predicted safer gives more crash-free episodes (55% against 49% in one run with 100,000 training episodes).
+
+The same interruptions also work with the DQN cars below, with each car's own network as the model of the other cars: `python -m src.run_dqn two_lane_4 --interruptions` ([details](docs/failure_prediction.md#q-table-and-dqn-cars)).
 
 ## Independent DQN and a two-lane intersection
 
