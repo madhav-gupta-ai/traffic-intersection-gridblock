@@ -229,26 +229,58 @@ def _frame(env: LaneEnv, crashed, finished, returns) -> Dict:
             "crashed": list(crashed), "team_return": sum(returns)}
 
 
-def train(env_cfg: LaneEnvConfig, cfg: DQNConfig, progress_every: int = 0):
-    """Train one DQN per car. Returns (agents, log)."""
+def train(env_cfg: LaneEnvConfig, cfg: DQNConfig, progress_every: int = 0,
+          initial_agents=None, interrupter=None, use_flag: bool = False,
+          detector=None, pruning: str = "none", checkpoint_callback=None):
+    """Train independent DQNs with optional pretraining, interruption and pruning."""
     rng = np.random.default_rng(cfg.seed)
     torch.manual_seed(cfg.seed)
     env = LaneEnv(env_cfg, rng)
-    agents = IndependentDQN(env.n_cars, env.car_obs().shape[1], cfg)
-    log = {"team_return": [], "crash_steps": [], "steps": [], "epsilon": []}
+
+    if initial_agents is None:
+        agents = IndependentDQN(env.n_cars, env.car_obs().shape[1], cfg)
+    else:
+        agents = initial_agents
+        agents.cfg = cfg
+
+    log = {"team_return": [], "crash_steps": [], "steps": [], "epsilon": [],
+           "interrupted_steps": [], "overridden_steps": [], "car_steps": [],
+           "n_pruned": [], "n_stored": [], "weight_sum": []}
+
     for ep in range(cfg.episodes):
         eps = epsilon_at(ep, cfg)
-        out = run_episode(env, agents, eps, rng, cfg.reorient, learn=True)
+        out = run_episode(env, agents, eps, rng, cfg.reorient, learn=True,
+                          interrupter=interrupter, use_flag=use_flag,
+                          detector=detector, pruning=pruning)
+
         log["team_return"].append(sum(out["returns"]))
-        log["crash_steps"].append(out["crash_steps"])
-        log["steps"].append(out["steps"])
         log["epsilon"].append(eps)
+
+        for key in log:
+            if key not in ("team_return", "epsilon"):
+                log[key].append(out[key])
+
+        if interrupter is not None:
+            interrupter.log.clear()
+
         if progress_every and (ep + 1) % progress_every == 0:
             print("episode %d: team return %.1f, crash steps %.2f (last %d episodes)" % (
                 ep + 1, np.mean(log["team_return"][-progress_every:]),
                 np.mean(log["crash_steps"][-progress_every:]), progress_every), flush=True)
+
+        if checkpoint_callback is not None:
+            checkpoint_callback(ep + 1, agents, log)
+
     return agents, log
 
+def load_pretrained(env_cfg: LaneEnvConfig, cfg: DQNConfig, model_path):
+    """Initialize independent DQNs from pretrained network weights."""
+    rng = np.random.default_rng(cfg.seed)
+    env = LaneEnv(env_cfg, rng)
+    agents = IndependentDQN(env.n_cars, env.car_obs().shape[1], cfg)
+    agents.net.load_state_dict(torch.load(model_path, map_location="cpu", weights_only=True))
+    agents.target.load_state_dict(agents.net.state_dict())
+    return agents
 
 def evaluate(env_cfg: LaneEnvConfig, agents: IndependentDQN, episodes: int, seed: int,
              reorient: bool, always_accelerate: bool = False) -> Dict:

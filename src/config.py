@@ -56,14 +56,14 @@ class EnvConfig:
 
 @dataclass
 class TrainConfig:
-    episodes: int = 300000
+    episodes: int = 100000
     alpha: float = 0.1             # Q-learning step size
     gamma: float = 0.95            # discount factor
     # epsilon-greedy: linear decay from epsilon_start to epsilon_end
     # over the first epsilon_decay_episodes episodes, then constant.
     epsilon_start: float = 1.0
     epsilon_end: float = 0.05
-    epsilon_decay_episodes: int = 240000
+    epsilon_decay_episodes: int = 80000
     q_init: float = 0.0            # initial Q-value of every state-action pair
     seed: int = 0
 
@@ -117,14 +117,14 @@ class LaneEnvConfig(EnvConfig):
     # Needs n_cars <= (number of lanes) * (release_time_max - release_time_min + 1).
     two_lanes: bool = True
     road_length: int = 12          # cells per lane (even number if two_lanes)
-    n_cars: int = 12
+    n_cars: int = 5
     release_time_max: int = 7
 
 
 @dataclass
 class DQNConfig:
     # Independent DQN (src/dqn.py): one network, replay buffer and target network per car.
-    episodes: int = 20000
+    episodes: int = 50000
     hidden: int = 128              # units in each of the two hidden layers
     learning_rate: float = 5e-4    # Adam
     gamma: float = 0.95            # discount factor
@@ -136,7 +136,7 @@ class DQNConfig:
     # epsilon-greedy: linear decay over the first epsilon_decay_episodes episodes.
     epsilon_start: float = 1.0
     epsilon_end: float = 0.05
-    epsilon_decay_episodes: int = 16000
+    epsilon_decay_episodes: int = 40000
     # Map re-orientation (see LaneEnv.car_obs).
     # True : every car numbers the lanes from its own lane, so it always drives in lane 0.
     # False: every car numbers the lanes in the same way, as in the Q-table.

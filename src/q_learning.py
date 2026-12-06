@@ -9,11 +9,16 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
-from .config import EnvConfig, TrainConfig
+from .config import EnvConfig, LaneEnvConfig, TrainConfig
+from .lane_env import LaneEnv
 from .failure_prediction import FailureTable, SelfInterruption, epsilon_greedy_probs, q_row
 from .intersection_env import DONE, N_ACTIONS, IntersectionEnv
 from .interruption_detector import InterruptionDetector
 
+def make_env(env_cfg, rng):
+    if isinstance(env_cfg, LaneEnvConfig):
+        return LaneEnv(env_cfg, rng)
+    return IntersectionEnv(env_cfg, rng)
 
 class QAgent:
     def __init__(self, cfg: TrainConfig, failure_gamma: Optional[float] = None):
@@ -35,7 +40,8 @@ class QAgent:
         if weight <= 0:
             return
         target = r if terminal else r + self.cfg.gamma * self.q[obs_next].max()
-        self.q[obs][a] += self.cfg.alpha * (target - self.q[obs][a])
+        #soft pruning
+        self.q[obs][a] += self.cfg.alpha * weight * (target - self.q[obs][a])
         if self.failure is not None:
             policy = epsilon_greedy_probs(q_row(self.q, obs_next, self.cfg.q_init), epsilon)
             self.failure.update(obs, a, crashed, obs_next, policy, terminal)
@@ -76,7 +82,10 @@ def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
     n_crash_steps = n_interrupted = n_overridden = n_car_steps = 0
     frames = []
     if record:
-        frames.append(_frame(env, {}, {}, [], returns))
+        if isinstance(env, LaneEnv):
+            frames.append(_lane_frame(env, [], [], returns))
+        else:
+            frames.append(_frame(env, {}, {}, [], returns))
     done = False
     while not done:
         acting = env.active()
@@ -102,7 +111,10 @@ def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
                         "label": int(j in interrupted),
                     })
                     
-        _, rewards, done, info = env.step(actions)
+        if isinstance(env, LaneEnv):
+            rewards, done, info = env.step(actions)
+        else:
+            _, rewards, done, info = env.step(actions)
         if interrupter is not None:
             interrupter.record_outcome(info["crashed"])
         for i, r in rewards.items():
@@ -120,16 +132,7 @@ def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
 
             # Detector-based pruning
             elif pruning in ("hard", "soft"):
-                probs = list(probabilities.get(i, {}).values())
-
-                p_clean = float(np.prod([1.0 - p for p in probs]))
-
-                if pruning == "hard":
-                    p_any = 1.0 - p_clean
-                    weight = float(p_any < threshold)
-
-                elif pruning == "soft":
-                    weight = p_clean
+                weight = detector.weight(probabilities.get(i, {}), pruning)
 
             if weight <= 0.0:
                 n_pruned += 1
@@ -145,14 +148,23 @@ def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
         n_overridden += sum(actions[i] != chosen[i] for i in interrupted)
         n_car_steps += len(rewards)
         if record:
-            frames.append(_frame(env, actions, info["new_pos"], info["crashed"], returns,
-                                 interrupted))
+            if isinstance(env, LaneEnv):
+                frames.append(_lane_frame(env, info["crashed"], info["finished"], returns, interrupted))
+            else:
+                frames.append(_frame(env, actions, info["new_pos"], info["crashed"], returns, interrupted))
     return {"returns": returns, "steps": env.t, "crash_steps": n_crash_steps,
             "interrupted_steps": n_interrupted, "overridden_steps": n_overridden,
             "car_steps": n_car_steps,
             "all_reached_end": info["all_reached_end"], "frames": frames, "n_updates": n_updates, "n_pruned": n_pruned,
             "weight_sum": weight_sum, "detector_records": detector_records,}
 
+def _lane_frame(env, crashed, finished, returns, interrupted=()):
+    cells = {i: env.cell(i) for i in env.active()}
+    for i in finished:
+        cells[i] = env.lanes[env.lane[i]][-1]
+    return {"t": env.t, "cells": cells, "vel": list(env.vel),
+            "lane": list(env.lane), "crashed": list(crashed),
+            "team_return": sum(returns), "interrupted": sorted(interrupted)}
 
 def _frame(env, actions, new_pos, crashed, returns, interrupted=()) -> Dict:
     # Cars that just finished are drawn once more on their last cell.
@@ -182,7 +194,7 @@ def train(env_cfg: EnvConfig, train_cfg: TrainConfig, snapshots=(),
     Returns (agents, log, recordings).
     """
     rng = np.random.default_rng(train_cfg.seed)
-    env = IntersectionEnv(env_cfg, rng)
+    env = make_env(env_cfg, rng)
     if initial_agents is None:
         agents = [
             QAgent(train_cfg, failure_gamma)
@@ -226,7 +238,7 @@ def evaluate(env_cfg: EnvConfig, agents: List[QAgent], episodes: int, seed: int,
              interrupter: Optional[SelfInterruption] = None) -> Dict:
     """Greedy episodes (epsilon = 0, no learning) on new random layouts."""
     rng = np.random.default_rng(seed)
-    env = IntersectionEnv(env_cfg, rng)
+    env = make_env(env_cfg, rng)
     outs = [run_episode(env, agents, 0.0, rng, learn=False, interrupter=interrupter)
             for _ in range(episodes)]
     return {"team_return": float(np.mean([sum(o["returns"]) for o in outs])),

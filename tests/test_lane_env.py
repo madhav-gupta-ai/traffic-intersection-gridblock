@@ -65,7 +65,7 @@ env = LaneEnv(LaneEnvConfig(), np.random.default_rng(0))
 for _ in range(500):
     env.reset()
     slots = list(zip(env.lane, env.spawn_time))
-    assert len(set(slots)) == 12 and all(0 <= t <= 7 and 0 <= lane <= 3 for lane, t in slots)
+    assert len(set(slots)) == env.n_cars and all(0 <= t <= 7 and 0 <= lane <= 3 for lane, t in slots)
     assert [s == ACTIVE for s in env.status] == [t == 0 for t in env.spawn_time]
 
 # Observation: list of all cars. Each car is [lane one-hot (N, W, S, E), p, v].
