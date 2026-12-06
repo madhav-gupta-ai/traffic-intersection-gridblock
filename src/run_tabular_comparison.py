@@ -24,7 +24,7 @@ BETA = 2.0
 SEED = 1
 EVAL_SEED = 101
 
-METHODS = ["no_interruption", "no_flag", "true_flag", "detector_hard", "detector_soft"]
+METHODS = ["no_interruption", "no_flag", "true_flag", "detector_hard", "detector_soft", "random_pruning"]
 
 
 def load_config(seed):
@@ -97,7 +97,15 @@ def run_method(method, mechanism, env_cfg, train_cfg):
     detector = InterruptionDetector(
         temperature=TEMPERATURE, threshold=THRESHOLD, beta=BETA
     ) if method.startswith("detector") else None
-    pruning = {"detector_hard": "hard", "detector_soft": "soft"}.get(method, "none")
+    pruning = {"detector_hard": "hard", "detector_soft": "soft", "random_pruning": "random",}.get(method, "none")
+    
+    random_pruning_rate = 0.0
+    if method == "random_pruning":
+        hard_path = out.parent/"detector_hard"/"metrics.json"
+        with open(hard_path) as f:
+            hard_metrics = json.load(f)
+        random_pruning_rate = hard_metrics["training"]["pruning_rate"]
+        print(f"Matched hard pruning rate: {random_pruning_rate:.4%}", flush=True)
 
     save_json({
         "method": method,
@@ -110,6 +118,7 @@ def run_method(method, mechanism, env_cfg, train_cfg):
             "temperature": TEMPERATURE, "threshold": THRESHOLD, "beta": BETA},
         "eval_episodes": EVAL_EPISODES,
         "eval_seed": EVAL_SEED,
+        "random_pruning_rate": random_pruning_rate if method == "random_pruning" else None,
     }, out/"config.json")
 
     evaluations = {"0": evaluate(env_cfg, agents, EVAL_EPISODES, EVAL_SEED)}
@@ -129,7 +138,7 @@ def run_method(method, mechanism, env_cfg, train_cfg):
     agents, log, _ = train(
         env_cfg, train_cfg, initial_agents=agents,
         interrupter=interrupter, use_flag=method=="true_flag",
-        detector=detector, pruning=pruning, checkpoint_callback=checkpoint)
+        detector=detector, pruning=pruning, checkpoint_callback=checkpoint, random_pruning_rate=random_pruning_rate,)
 
     with open(out/"training_log.pkl", "wb") as f:
         pickle.dump(log, f)

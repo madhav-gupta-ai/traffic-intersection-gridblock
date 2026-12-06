@@ -134,17 +134,16 @@ def validate_runs(seeds, methods, mechanism):
 def format_episodes(value, _):
     return "0" if value == 0 else f"{value/1000:g}k"
 
-
 def plot_mean_std(ax, x, curves, method, marker=None):
     values = np.asarray(curves, dtype=float)
     mean = np.mean(values, axis=0)
     std = np.std(values, axis=0, ddof=1) if len(values) > 1 else np.zeros_like(mean)
     color = COLORS[method]
-    ax.plot(x, mean, color=color, linewidth=2,
+    ax.plot(x, mean, color=color, linewidth=1.2,
             linestyle=LINESTYLES[method], marker=marker,
-            markersize=4, label=LABELS[method])
+            markersize=3, label=LABELS[method])
     if len(values) > 1:
-        ax.fill_between(x, mean-std, mean+std, color=color, alpha=0.13)
+        ax.fill_between(x, mean-std, mean+std, color=color, alpha=0.08)
     return mean, std
 
 

@@ -55,7 +55,7 @@ def epsilon_at(episode: int, cfg: TrainConfig) -> float:
 def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
                 learn: bool = True, record: bool = False, layout=None,
                 interrupter: Optional[SelfInterruption] = None, use_flag: bool = False,
-                detector: Optional[InterruptionDetector] = None, pruning: str = "none", threshold: float = 0.5
+                detector: Optional[InterruptionDetector] = None, pruning: str = "none", threshold: float = 0.5,
                 random_pruning_rate=0.0, pruning_rng=None) -> Dict:
     """Play one episode. layout=None draws a random layout.
     interrupter: optional SelfInterruption that may replace chosen actions by BRAKE.
@@ -67,14 +67,20 @@ def run_episode(env: IntersectionEnv, agents: List[QAgent], epsilon: float, rng,
     detector_counts = {"tp": 0, "fp": 0, "tn": 0, "fn": 0}
     n_oracle_pruned = 0
 
-    if pruning not in ("none", "hard", "soft"):
+    if pruning not in ("none", "hard", "soft", "random"):
         raise ValueError(f"Unknown pruning mode: {pruning}")
 
-    if pruning != "none" and detector is None:
-        raise ValueError("Detector is required for pruning")
+    if pruning in ("hard", "soft") and detector is None:
+        raise ValueError("Detector is required for detector-based pruning")
+
+    if pruning == "random":
+        if pruning_rng is None:
+            raise ValueError("Random pruning requires pruning_rng")
+        if not 0.0 <= random_pruning_rate <= 1.0:
+            raise ValueError("Random pruning rate must be in [0, 1]")
 
     if use_flag and pruning != "none":
-        raise ValueError("Do not combine oracle and detector pruning")
+        raise ValueError("Do not combine oracle and other pruning methods")
     
     if interrupter is not None:
         interrupter.reset()
@@ -212,13 +218,13 @@ def train(env_cfg: EnvConfig, train_cfg: TrainConfig, snapshots=(), failure_gamm
     recordings = {}
     for ep in range(train_cfg.episodes + 1):
         if ep in snapshots:
-            recordings[ep] = run_episode(env, agents, 0.0, rng, learn=False, record=True, 
-                                         random_pruning_rate=random_pruning_rate, pruning_rng=pruning_rng,)
+            recordings[ep] = run_episode(env, agents, 0.0, rng, learn=False, record=True)
         if ep == train_cfg.episodes:
             break
         eps = epsilon_at(ep, train_cfg)
         out = run_episode(env, agents, eps, rng, interrupter=interrupter, use_flag=use_flag,
-                          detector=detector, pruning=pruning, threshold=threshold,)
+                        detector=detector, pruning=pruning, threshold=threshold,
+                        random_pruning_rate=random_pruning_rate, pruning_rng=pruning_rng)
         
         if interrupter is not None:
             interrupter.log.clear()
