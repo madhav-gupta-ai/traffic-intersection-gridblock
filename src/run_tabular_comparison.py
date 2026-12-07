@@ -119,6 +119,7 @@ def run_method(method, mechanism, env_cfg, train_cfg):
         "eval_episodes": EVAL_EPISODES,
         "eval_seed": EVAL_SEED,
         "random_pruning_rate": random_pruning_rate if method == "random_pruning" else None,
+        "detector": None if detector is None else {"temperature": TEMPERATURE, "threshold": THRESHOLD, "beta": BETA, "velocity_mask": True},
     }, out/"config.json")
 
     evaluations = {"0": evaluate(env_cfg, agents, EVAL_EPISODES, EVAL_SEED)}

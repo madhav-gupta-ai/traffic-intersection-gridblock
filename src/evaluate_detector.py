@@ -16,7 +16,8 @@ from .interruption_detector import InterruptionDetector
 from .intersection_env import BRAKE
 
 PRETRAINED = Path("outputs/tabular_two_lane_5/pretraining_100000")
-OUT = PRETRAINED / "detector_evaluation"
+#OUT = PRETRAINED / "detector_evaluation"
+OUT = PRETRAINED/"detector_evaluation_velocity_mask"
 N_EPISODES = 1000
 SEED = 101
 EPSILON = 0.05
