@@ -19,7 +19,7 @@ class InterruptionDetector:
             for j, action in actions.items():
                 if i == j:
                     continue
-                if action != BRAKE:
+                if action != BRAKE or env.vel[j] == 0: # fix
                     scores[i][j] = 0.0
                     continue
                 obs = env.observation(j)
