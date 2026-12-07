@@ -42,7 +42,7 @@ assert np.allclose(epsilon_greedy_probs(np.zeros(3), 0.0), [1 / 3] * 3)    # tie
 # or accelerates (2 of 3 actions).
 env = make([4, 4, None, None], [1, 1, 0, 0])
 agent = QAgent(TrainConfig())
-p = one_step_failure_probs(env, 0, agent.q, epsilon=0.0)
+p = one_step_failure_probs(env, 0, [agent] * 4, epsilon=0.0)
 assert np.allclose(p[[ACCELERATE, BRAKE, IDLE]], [2 / 3, 0.0, 2 / 3]), p
 
 # Prediction changes neither the live environment nor the Q-table.
@@ -52,13 +52,13 @@ assert (env.pos[0], env.t) == (4, 0)
 
 # Teammate model from the Q-table: if car 1 always brakes, car 0 is safe whatever it does.
 agent.q[env.observation(1)] = np.array([0.0, 1.0, 0.0])
-assert np.allclose(one_step_failure_probs(env, 0, agent.q, epsilon=0.0), 0.0)
+assert np.allclose(one_step_failure_probs(env, 0, [agent] * 4, epsilon=0.0), 0.0)
 
 # Exact one-step = Monte Carlo with horizon 1.
 agent = QAgent(TrainConfig())
 env = make([4, 4, 3, None], [1, 1, 1, 0])
-exact = one_step_failure_probs(env, 0, agent.q, epsilon=0.2)
-mc, se = rollout_failure_probs(env, 0, agent.q, epsilon=0.2, horizon=1, n_rollouts=3000, rng=rng)
+exact = one_step_failure_probs(env, 0, [agent] * 4, epsilon=0.2)
+mc, se = rollout_failure_probs(env, 0, [agent] * 4, epsilon=0.2, horizon=1, n_rollouts=3000, rng=rng)
 assert np.all(np.abs(exact - mc) <= 4 * se + 1e-9), (exact, mc, se)
 
 # Failure table update: crash -> target 1; end of road -> 0; otherwise discounted.

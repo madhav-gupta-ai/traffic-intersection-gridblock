@@ -68,15 +68,30 @@ def main(env_cfg=None, train_cfg=None, video_cfg=None, int_cfg=None):
                   label, EVAL_EPISODES, ev["team_return"], 100 * ev["crash_free"],
                   100 * ev["all_reached_end"], ev["steps"]))
     if int_cfg.enabled:
-        interruption_outputs(env_cfg, int_cfg, agents, video_cfg, train_cfg.seed)
+        def run_greedy(interrupter, episodes, seed):
+            return evaluate(env_cfg, agents, episodes, seed, interrupter=interrupter)
+
+        def save_interrupted(cfg, seed, path, title):
+            rng = np.random.default_rng(seed)
+            env = IntersectionEnv(env_cfg, rng)
+            ep = first_interrupted_episode(lambda: run_episode(
+                env, agents, 0.0, rng, learn=False, record=True, interrupter=SelfInterruption(cfg)))
+            if ep is not None:
+                save_gif(ep["frames"], env_cfg, path, title, video_cfg)
+
+        interruption_outputs(run_greedy, save_interrupted, int_cfg,
+                             agents[0].failure is not None, OUT, train_cfg.seed)
     print("outputs in", OUT)
 
 
-def interruption_outputs(env_cfg, int_cfg, agents, video_cfg, seed):
+def interruption_outputs(run_greedy, save_interrupted, int_cfg, has_tables, out_dir, seed):
     """Compare greedy episodes without interruptions, with failure-based and with
     velocity-based interruptions; check the failure predictors; record one episode for
-    each kind of interruption."""
-    has_tables = agents[0].failure is not None
+    each kind of interruption. Used for the Q-table cars (here) and the DQN cars
+    (src/run_dqn.py):
+    run_greedy(interrupter, episodes, seed) -> evaluation dict (q_learning/dqn.evaluate);
+    save_interrupted(cfg, seed, path, title) saves a GIF of an episode with an interruption.
+    """
     failure = replace(int_cfg, initiation="failure")
     velocity = replace(int_cfg, initiation="velocity")
     label = int_cfg.predictor.replace("_", "-")
@@ -92,39 +107,36 @@ def interruption_outputs(env_cfg, int_cfg, agents, video_cfg, seed):
           "interrupted", "overridden"))
     for name, cfg in settings.items():
         inter = SelfInterruption(cfg) if cfg is not None else None
-        ev = evaluate(env_cfg, agents, int_cfg.eval_episodes, seed + 3, interrupter=inter)
+        ev = run_greedy(inter, int_cfg.eval_episodes, seed + 3)
         results[name] = ev
         print("%-45s %9.1f%% %12.3f %12.2f %8.2f %11.1f%% %10.1f%%" % (
             name, 100 * ev["crash_free"], ev["crash_steps"], ev["team_return"], ev["steps"],
             100 * ev["interrupted"], 100 * ev["overridden"]))
-    plot_interruption_comparison(results, os.path.join(OUT, "interruption_comparison.png"))
+    plot_interruption_comparison(results, os.path.join(out_dir, "interruption_comparison.png"))
 
     # Predictors checked without interrupting (theta = 0): prediction against outcome.
     predictors = ["one_step"] + (["table"] if has_tables else [])
     predictions = {}
     for name in predictors:
         watcher = SelfInterruption(replace(failure, theta=0.0, predictor=name))
-        evaluate(env_cfg, agents, int_cfg.eval_episodes, seed + 3, interrupter=watcher)
+        run_greedy(watcher, int_cfg.eval_episodes, seed + 3)
         predictions["%s predictor" % name.replace("_", "-")] = watcher.log
-    plot_calibration(predictions, os.path.join(OUT, "failure_calibration.png"))
+    plot_calibration(predictions, os.path.join(out_dir, "failure_calibration.png"))
 
-    save_interrupted_episode(env_cfg, agents, failure, video_cfg, seed + 4,
-                             "4_self_interruption.gif", "failure-based interruption")
-    save_interrupted_episode(env_cfg, agents, velocity, video_cfg, seed + 5,
-                             "5_velocity_interruption.gif", "velocity-based interruption")
+    for cfg, offset, filename, kind in (
+            (failure, 4, "4_self_interruption.gif", "failure-based interruption"),
+            (velocity, 5, "5_velocity_interruption.gif", "velocity-based interruption")):
+        save_interrupted(cfg, seed + offset, os.path.join(out_dir, filename),
+                         "Greedy actions with %s (yellow: brakes until v = 0)" % kind)
 
 
-def save_interrupted_episode(env_cfg, agents, cfg, video_cfg, seed, filename, kind):
-    """GIF of the first greedy episode on a new layout in which a car is interrupted."""
-    rng = np.random.default_rng(seed)
-    env = IntersectionEnv(env_cfg, rng)
-    for _ in range(MAX_GIF_TRIES):
-        ep = run_episode(env, agents, 0.0, rng, learn=False, record=True,
-                         interrupter=SelfInterruption(cfg))
+def first_interrupted_episode(play, tries: int = MAX_GIF_TRIES):
+    """Play greedy episodes on new layouts with play() until a car is interrupted."""
+    for _ in range(tries):
+        ep = play()
         if ep["interrupted_steps"]:
-            save_gif(ep["frames"], env_cfg, os.path.join(OUT, filename),
-                     "Greedy actions with %s (yellow: brakes until v = 0)" % kind, video_cfg)
-            return
+            return ep
+    return None
 
 
 if __name__ == "__main__":

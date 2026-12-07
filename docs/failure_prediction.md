@@ -2,7 +2,7 @@
 
 **Each car predicts the probability of a crash for each of its actions. A car is interrupted when the action it is about to take is too risky (failure-based interruption) or, in a separate scenario, when it drives fast (velocity-based interruption). An interrupted car brakes at every step until its velocity is 0.**
 
-This adds interruptions to the intersection of [the main README](../README.md). They are the interruptions the rest of the project studies: other cars observe an interrupted car's braking without being told that it was interrupted.
+This adds interruptions to the intersection of [the main README](../README.md). They are the interruptions the rest of the project studies: other cars observe an interrupted car's braking without being told that it was interrupted. Everything works both for the Q-table cars and for the DQN cars of [docs/dqn.md](dqn.md) (see [Q-table and DQN cars](#q-table-and-dqn-cars)).
 
 | Failure-based interruption | Velocity-based interruption |
 |:---:|:---:|
@@ -14,7 +14,7 @@ A car with a yellow border is interrupted at that step; its action shows as `bra
 
 ### Predicting failure
 
-A Q-value mixes cells travelled with the crash penalty, so it is not a crash probability. The Q-table is used instead to predict what every car will do. All cars run the same algorithm, so a car predicts another car's next action by applying **its own** Q-table to **the other car's** observation, with $\epsilon$-greedy:
+A Q-value mixes cells travelled with the crash penalty, so it is not a crash probability. The Q-table (or network) is used instead to predict what every car will do. All cars run the same algorithm, so a car predicts another car's next action by applying **its own** Q-table (or network) to **the other car's** observation, with $\epsilon$-greedy:
 
 $$\pi_j(a) = \begin{cases} 1 - \epsilon + \dfrac{\epsilon}{3} & \text{if } a \text{ is greedy for } Q(\text{obs}_j, \cdot) \\[2mm] \dfrac{\epsilon}{3} & \text{otherwise} \end{cases}$$
 
@@ -115,12 +115,51 @@ from src.failure_prediction import SelfInterruption, one_step_failure_probs
 from src.q_learning import evaluate, run_episode, train
 
 agents, log, _ = train(env_cfg, train_cfg, failure_gamma=0.9)       # Q-tables + failure tables
-p = one_step_failure_probs(env, car, agents[car].q, epsilon=0.05)   # [accelerate, brake, idle]
+p = one_step_failure_probs(env, car, agents, epsilon=0.05)          # [accelerate, brake, idle]
 
 interrupter = SelfInterruption(InterruptConfig(initiation="velocity", velocity_threshold=0.5,
                                                velocity_a=0.5, velocity_b=0.0))
 out = run_episode(env, agents, 0.0, rng, learn=False, record=True, interrupter=interrupter)
 interrupter.log    # true flags, initiations, predictions and outcomes, one entry per car and step
+```
+
+## Q-table and DQN cars
+
+Failure prediction and interruptions are written once and used by both learners. The only parts that depend on the learner are the **teammate model** (how car `me` predicts the actions of other cars) and the environment:
+
+| | Q-table cars | DQN cars |
+|---|---|---|
+| Environment | `IntersectionEnv` ([src/intersection_env.py](../src/intersection_env.py)) | `LaneEnv` ([src/lane_env.py](../src/lane_env.py)), one or two lanes per road |
+| Teammate model | `QTableModel`: car `me`'s Q-table on car $j$'s observation | `DQNTeammateModel`: car `me`'s network on car $j$'s observation (`LaneEnv.car_obs`) |
+| Predictors | `one_step`, `rollout`, `table` | `one_step`, `rollout` (the failure table is tabular) |
+| Episode loop with interruptions | `q_learning.run_episode` | `dqn.run_episode` |
+| Learning from the executed action | `QAgent.update` | replay buffer stores the executed action |
+| Experiment | `python -m src.run_experiment` | `python -m src.run_dqn <experiment> --interruptions` |
+
+A teammate model is any object with `action_probs(env, me, cars, epsilon)`, which returns car `me`'s predicted action probabilities of `cars` (one row per car), and, for the `table` predictor, `failure_probs(env, me)`. `SelfInterruption`, the predictors and `run_experiment.interruption_outputs` only use these two methods, `env.step`, and the per-car lists of the environment (`pos`, `vel`, `status`, ...), so a third learner only needs its own teammate model. A list of `QAgent` is accepted wherever a teammate model is expected.
+
+**Car order in the DQN observation.** Car $j$'s observation lists car $j$ first and the other cars in car-id order, so when network `me` is applied to it, it sees the cars in other input slots than in its own observations (in car 2's observation, slot 1 holds car 0, not car 1). The cars are interchangeable, so these inputs look like the ones the network was trained on, but the network was not trained to give the same answer when the cars are listed in another order. The Q-table key sorts the other cars, so the Q-table does not have this issue.
+
+**Cost.** The `one_step` predictor plays $3 \times 3^{m-1}$ steps with $m$ cars on the road: fine for 4 or 5 cars, too slow for 8 or 12 (6,561 steps per car and decision with 8 cars). Use `rollout` there.
+
+### DQN usage
+
+```
+python -m src.run_dqn two_lane_4 --interruptions          # train, then evaluate interruptions
+python -m src.run_dqn two_lane_4 --interruptions --load   # reuse outputs/dqn/two_lane_4/model.pt
+```
+
+With `--interruptions`, the same outputs as for the Q-table cars (`interruption_comparison.png`, `failure_calibration.png`, `4_self_interruption.gif`, `5_velocity_interruption.gif`) go to `outputs/dqn/<experiment>/`, with the settings of `InterruptConfig`. In code:
+
+```python
+from src.dqn import evaluate, run_episode, train, DQNTeammateModel
+from src.failure_prediction import SelfInterruption, one_step_failure_probs
+
+agents, log = train(env_cfg, dqn_cfg)                                # optional: interrupter=...
+model = DQNTeammateModel(agents, reorient=dqn_cfg.reorient)
+p = one_step_failure_probs(env, car, model, epsilon=0.0)             # [accelerate, brake, idle]
+ev = evaluate(env_cfg, agents, 300, seed=3, reorient=dqn_cfg.reorient,
+              interrupter=SelfInterruption(InterruptConfig()))       # ev["interrupted"], ev["overridden"]
 ```
 
 ## Results
@@ -150,3 +189,19 @@ Five cars, 300,000 training episodes without interruptions (the default `TrainCo
 - The one-step predictor predicts too much: steps it puts at about 33% risk crash 14% of the time, those at 62% about 39%, and "certain" crashes (100%) happen 62% of the time. Each car predicts the others with its own Q-table, while they act with theirs; the tables are learned separately, so they do not agree everywhere.
 - The failure table is close to the diagonal at low risk (about 13% predicted and observed) and predicts too little above it (28% predicted, 41% observed, from about 20 car steps).
 - These numbers come from a single run with 300 evaluation episodes per setting. Differences of about 3 points (near 90% crash-free) to 6 points (near 50%) are within noise. Over 2,000 greedy episodes, the same trained cars are crash-free in 83.9% of episodes (README), so the 300 layouts used here are easier than average; all settings use the same layouts, so the comparison between them is fair.
+
+### Results with DQN cars
+
+`python -m src.run_dqn two_lane_4 --interruptions`: two lanes per road, 4 cars, 20,000 training episodes without interruptions (8.9 minutes here), same interruption settings, 300 greedy episodes per setting, seed 0. Over 2,000 greedy episodes, these cars are crash-free in 90.6% of episodes (90.7% in [docs/dqn.md](dqn.md); PyTorch versions can differ slightly).
+
+| Greedy episodes | Crash-free | Crash steps per episode | Team return | Length | Steps interrupted | Steps overridden |
+|---|---:|---:|---:|---:|---:|---:|
+| No interruption | 91.3% | 0.12 | 42.1 | 12.9 | 0% | 0% |
+| Failure-based, one-step predictor | 92.7% | 0.16 | 41.4 | 12.9 | 1.5% | 1.3% |
+| Failure-based only if braking is safer, one-step predictor | 97.3% | 0.03 | 43.5 | 13.1 | 0.5% | 0.5% |
+| Velocity-based | 48.0% | 1.10 | 25.9 | 17.4 | 25.5% | 23.3% |
+
+- Unlike with the Q-table cars, failure-based interruptions do not cause more crashes here, and interrupting only when braking is predicted safer avoids most crashes (97.3% crash-free against 91.3%). A likely reason: with two lanes per road and 4 cars, a car stopped before the intersection blocks fewer cars than on the one-lane roads with 5 cars.
+- Velocity-based interruptions are again the most harmful (48.0% crash-free) and frequent (25.5% of steps): these cars often drive at full speed.
+- With greedy networks, the one-step predictor gives only 0 or 1 (a network has no ties between actions, so every car's next action is predicted with certainty). Steps predicted as certain crashes end in a crash about half of the time: the other cars do not always act as the predicting car's own network expects.
+- One seed and 300 episodes per setting: differences of about 3 points are within noise at these crash-free rates.

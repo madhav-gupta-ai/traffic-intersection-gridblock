@@ -1,13 +1,17 @@
 """Experiments with independent DQNs on the list of all cars (docs/dqn.md).
 
-Run from the repository root: python -m src.run_dqn <experiment>
+Run from the repository root: python -m src.run_dqn <experiment> [--interruptions] [--load]
 Results go to outputs/dqn/<experiment>/: metrics.json, model.pt, learning_curves.png, videos.
+--interruptions: also evaluate failure-based and velocity-based interruptions
+                 (docs/failure_prediction.md), with the settings of InterruptConfig.
+--load:          use the model.pt of an earlier run of the same experiment instead of
+                 training (for --interruptions).
 """
 import json
 import os
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 import matplotlib
 matplotlib.use("Agg")
@@ -17,10 +21,12 @@ import torch
 from matplotlib.animation import FuncAnimation, PillowWriter
 from matplotlib.patches import Rectangle
 
-from .config import DQNConfig, LaneEnvConfig, VideoConfig
+from .config import DQNConfig, InterruptConfig, LaneEnvConfig, VideoConfig
 from .dqn import IndependentDQN, evaluate, run_episode, train
+from .failure_prediction import SelfInterruption
 from .lane_env import LaneEnv
-from .render import plot_learning_curves
+from .render import INTERRUPTED_COLOR, plot_learning_curves
+from .run_experiment import first_interrupted_episode, interruption_outputs
 
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "outputs", "dqn")
 EVAL_EPISODES = 2000       # greedy episodes used for the final numbers
@@ -54,9 +60,11 @@ def save_gif(frames, env: LaneEnv, path: str, title: str, video_cfg: VideoConfig
                 ax.add_patch(Rectangle((x - 0.5, y - 0.5), 1, 1, facecolor="#e6e6e6", edgecolor="#b0b0b0"))
         for i, (x, y) in f["cells"].items():
             crashed = i in f["crashed"]
+            interrupted = i in f.get("interrupted", ())
             ax.add_patch(Rectangle((x - 0.36, y - 0.36), 0.72, 0.72, facecolor=colors[i % 20],
-                                   edgecolor="red" if crashed else "black",
-                                   linewidth=3.5 if crashed else 1.0, zorder=3))
+                                   edgecolor="red" if crashed else
+                                   INTERRUPTED_COLOR if interrupted else "black",
+                                   linewidth=3.5 if crashed or interrupted else 1.0, zorder=3))
             ax.text(x, y, "%d\nv%d" % (i, f["vel"][i]), ha="center", va="center", fontsize=6.5, zorder=4)
         ax.set_xlim(-0.7, n - 0.3)
         ax.set_ylim(-0.7, n - 0.3)
@@ -80,13 +88,46 @@ def record_videos(env_cfg, agents, reorient, out_dir, prefix, title, seed, epsil
         save_gif(ep["frames"], env, os.path.join(out_dir, "%s_%d.gif" % (prefix, k + 1)), title)
 
 
-def main(name: str) -> None:
+def main(name: str, interruptions: bool = False, load: bool = False,
+         int_cfg: InterruptConfig = None) -> None:
     env_kwargs, dqn_kwargs = EXPERIMENTS[name]
     env_cfg, cfg = LaneEnvConfig(**env_kwargs), DQNConfig(**dqn_kwargs)
     out_dir = os.path.join(OUT, name)
     os.makedirs(out_dir, exist_ok=True)
     torch.set_num_threads(1)
+    if load:
+        agents = IndependentDQN(env_cfg.n_cars, LaneEnv(env_cfg).car_obs().shape[1], cfg)
+        agents.net.load_state_dict(torch.load(os.path.join(out_dir, "model.pt")))
+    else:
+        agents = train_and_report(name, env_cfg, cfg, out_dir)
+    if interruptions:
+        dqn_interruption_outputs(env_cfg, cfg, agents, int_cfg or InterruptConfig(), out_dir)
+    print("outputs in", out_dir)
 
+
+def dqn_interruption_outputs(env_cfg, cfg, agents, int_cfg, out_dir):
+    """Interruptions with DQN cars: the same settings, chart, calibration plot and videos as
+    for the Q-table cars (src/run_experiment.py). The failure table exists only for the
+    Q-table cars, so failure-based interruptions use the one-step or rollout predictor."""
+    if int_cfg.predictor == "table":
+        int_cfg = replace(int_cfg, predictor="one_step")
+
+    def run_greedy(interrupter, episodes, seed):
+        return evaluate(env_cfg, agents, episodes, seed, cfg.reorient, interrupter=interrupter)
+
+    def save_interrupted(icfg, seed, path, title):
+        rng = np.random.default_rng(seed)
+        env = LaneEnv(env_cfg, rng)
+        ep = first_interrupted_episode(lambda: run_episode(
+            env, agents, 0.0, rng, cfg.reorient, record=True, interrupter=SelfInterruption(icfg)))
+        if ep is not None:
+            save_gif(ep["frames"], env, path, title)
+
+    interruption_outputs(run_greedy, save_interrupted, int_cfg, False, out_dir, cfg.seed)
+
+
+def train_and_report(name, env_cfg, cfg, out_dir) -> IndependentDQN:
+    """Train, save the model and learning curves, evaluate and record videos."""
     start = time.time()
     agents, log = train(env_cfg, cfg, progress_every=1000)
     minutes = (time.time() - start) / 60
@@ -115,8 +156,8 @@ def main(name: str) -> None:
     record_videos(env_cfg, agents, cfg.reorient, out_dir, "trained", "Trained (greedy actions)", cfg.seed + 1)
     record_videos(env_cfg, untrained, cfg.reorient, out_dir, "random", "Before training (random actions)",
                   cfg.seed + 1, epsilon=1.0, n=1)
-    print("outputs in", out_dir)
+    return agents
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1], interruptions="--interruptions" in sys.argv[2:], load="--load" in sys.argv[2:])
