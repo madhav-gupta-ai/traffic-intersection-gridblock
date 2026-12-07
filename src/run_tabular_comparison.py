@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from dataclasses import asdict, replace
 import numpy as np
+from collections import defaultdict
 from .config import LaneEnvConfig, TrainConfig, InterruptConfig
 from .q_learning import QAgent, train, evaluate
 from .failure_prediction import SelfInterruption
@@ -46,11 +47,17 @@ def load_agents(env_cfg, train_cfg):
     return agents
 
 
+class QTablePickler(pickle.Pickler):
+    def reducer_override(self, obj):
+        if isinstance(obj, defaultdict):
+            return dict, (), None, None, iter(obj.items())
+        return NotImplemented
+
 def save_q_tables(agents, path):
     path = Path(path)
     tmp = path.with_suffix(".pkl.tmp")
     with tmp.open("wb") as f:
-        pickle.dump([agent.q for agent in agents], f, protocol=pickle.HIGHEST_PROTOCOL)
+        QTablePickler(f, protocol=pickle.HIGHEST_PROTOCOL).dump([agent.q for agent in agents])
     tmp.replace(path)
 
 
@@ -121,8 +128,6 @@ def run_method(method, mechanism, env_cfg, train_cfg):
         "env": asdict(env_cfg),
         "train": asdict(train_cfg),
         "interruption": None if int_cfg is None else asdict(int_cfg),
-        "detector": None if detector is None else {
-            "temperature": TEMPERATURE, "threshold": THRESHOLD, "beta": BETA},
         "eval_episodes": EVAL_EPISODES,
         "eval_seed": EVAL_SEED,
         "random_pruning_rate": random_pruning_rate if method == "random_pruning" else None,
@@ -134,38 +139,61 @@ def run_method(method, mechanism, env_cfg, train_cfg):
     def checkpoint(ep, agents):
         if ep % 5000 == 0:
             print(f"Episode {ep}/{train_cfg.episodes}", flush=True)
+
         if ep % CHECKPOINT_INTERVAL == 0 or ep == train_cfg.episodes:
             metrics = evaluate(env_cfg, agents, EVAL_EPISODES, EVAL_SEED)
             evaluations[str(ep)] = metrics
             save_json(evaluations, out/"checkpoint_evaluations.json")
-            if ep == train_cfg.episodes:
-                save_q_tables(agents, out/"q_tables.pkl")
             print(json.dumps(metrics, indent=4), flush=True)
 
+    # Training
     start = time.time()
+
     agents, log, _ = train(
         env_cfg, train_cfg, initial_agents=agents,
-        interrupter=interrupter, use_flag=method=="true_flag",
-        detector=detector, pruning=pruning, checkpoint_callback=checkpoint, random_pruning_rate=random_pruning_rate,)
+        interrupter=interrupter,
+        use_flag=method=="true_flag",
+        detector=detector,
+        pruning=pruning,
+        checkpoint_callback=checkpoint,
+        random_pruning_rate=random_pruning_rate,
+    )
 
+    train_minutes = (time.time() - start) / 60
+
+    # Save essential artifacts first
     with open(out/"training_log.pkl", "wb") as f:
         pickle.dump(log, f)
+
+    # Compute summary metrics
     metrics = {
-        "train_minutes": (time.time()-start)/60,
+        "train_minutes": train_minutes,
         "q_table_sizes": [len(a.q) for a in agents],
         "training": summarize_training(log),
         "clean_evaluation": evaluations[str(train_cfg.episodes)],
     }
+
     save_json(metrics, out/"metrics.json")
-    plot_learning_curves(log, str(out/"learning_curves.png"))
-    for k in range(3):
-        record_video(env_cfg, agents, out/f"greedy_{k+1}.gif",
-                     f"{method}: after {train_cfg.episodes} episodes", seed=100+k)
     print(json.dumps(metrics, indent=4), flush=True)
+
+    print("Saving Q-tables...", flush=True)
+    save_q_tables(agents, out/"q_tables.pkl")
+    print("Q-tables saved successfully.", flush=True)
+
+    # Generate visualizations
+    plot_learning_curves(log, str(out/"learning_curves.png"))
+
+    for k in range(3):
+        record_video(
+            env_cfg, agents, out/f"greedy_{k+1}.gif",
+            f"{method}: after {train_cfg.episodes} episodes",
+            seed=100+k,
+        )
+
     del agents, log
     gc.collect()
-    return metrics
 
+    return metrics
 
 def main():
     parser = argparse.ArgumentParser()
