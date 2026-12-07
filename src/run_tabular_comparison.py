@@ -47,8 +47,11 @@ def load_agents(env_cfg, train_cfg):
 
 
 def save_q_tables(agents, path):
-    with open(path, "wb") as f:
-        pickle.dump([dict(agent.q) for agent in agents], f, protocol=pickle.HIGHEST_PROTOCOL)
+    path = Path(path)
+    tmp = path.with_suffix(".pkl.tmp")
+    with tmp.open("wb") as f:
+        pickle.dump([agent.q for agent in agents], f, protocol=pickle.HIGHEST_PROTOCOL)
+    tmp.replace(path)
 
 
 def save_json(data, path):
@@ -91,8 +94,12 @@ def run_method(method, mechanism, env_cfg, train_cfg):
     print(f"\n{'='*60}\n{group}/{method}\n{'='*60}", flush=True)
 
     agents = load_agents(env_cfg, train_cfg)
-    int_cfg = None if method == "no_interruption" else InterruptConfig(
-        initiation=mechanism, failure_tables=False)
+    if method == "no_interruption":
+        int_cfg = None
+    elif mechanism == "failure":
+        int_cfg = InterruptConfig(initiation="failure", mode="proportional", theta=0.9, only_if_safer=False, predictor="one_step", failure_tables=False)
+    else:
+        int_cfg = InterruptConfig(initiation="velocity", failure_tables=False)
     interrupter = None if int_cfg is None else SelfInterruption(int_cfg)
     detector = InterruptionDetector(
         temperature=TEMPERATURE, threshold=THRESHOLD, beta=BETA

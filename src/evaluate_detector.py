@@ -246,8 +246,8 @@ def plot_precision_recall(pairs, transitions, out):
 
 def main():
     env_cfg, agents = load_pretrained()
-    int_cfg = InterruptConfig(initiation="velocity", failure_tables=False) #"velocity"
-    #int_cfg = InterruptConfig(initiation="failure", mode="proportional", theta=0.9, only_if_safer=False, predictor="one_step", failure_tables=False,)
+    # int_cfg = InterruptConfig(initiation="velocity", failure_tables=False)
+    int_cfg = InterruptConfig(initiation="failure", mode="proportional", theta=0.9, only_if_safer=False, predictor="one_step", failure_tables=False)
     out = OUT / int_cfg.initiation
     out.mkdir(parents=True, exist_ok=True)
 

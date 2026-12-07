@@ -354,31 +354,51 @@ def plot_full_clean_evaluation(all_evaluations, methods, out):
     pre_x = sorted(map(int, pre))
     if pre_x[-1] != PRETRAIN_EPISODES:
         raise ValueError("Pre-training evaluation does not end at 100k")
-    mechanisms = list(all_evaluations)
+
+    mechanisms = ["velocity", "failure"]
     for metric, ylabel in {
         "team_return": "Mean team return",
         "crash_free": "Crash-free rate",
     }.items():
-        fig, axes = plt.subplots(1, len(mechanisms),
-                                 figsize=(7*len(mechanisms), 5),
-                                 sharey=True, squeeze=False)
-        axes = axes.ravel()
+        fig, axes = plt.subplots(1, 2, figsize=(12, 4.2), sharey=True)
         pre_y = [pre[str(ep)][metric] for ep in pre_x]
+
         for ax, mechanism in zip(axes, mechanisms):
-            evaluations = all_evaluations[mechanism]
+            title = "Velocity-based interruption" if mechanism == "velocity" else "Failure-based interruption"
+            if mechanism not in all_evaluations:
+                ax.set_title(title, pad=28)
+                ax.set_facecolor("white")
+                ax.tick_params(axis="both", which="both", bottom=False, left=False, labelbottom=False, labelleft=False)
+                continue
+
+            evaluations = {mechanism: load_evaluations(seeds, methods, mechanism) for mechanism in ["velocity", "failure"]}
             ax.plot(pre_x, pre_y, color=COLORS["no_interruption"],
-                    linewidth=2.2, marker="o", markersize=4)
+                    linewidth=1.6, marker="o", markersize=2.5)
+
             for method in methods:
                 x, curves = evaluation_curves(evaluations, method, metric)
-                plot_mean_std(ax, PRETRAIN_EPISODES+x, curves, method, marker="o")
+                values = np.asarray(curves, dtype=float)
+                mean = values.mean(axis=0)
+                std = values.std(axis=0, ddof=1) if len(values) > 1 else np.zeros_like(mean)
+                x = PRETRAIN_EPISODES+x
+                ax.plot(x, mean, color=COLORS[method],
+                        linewidth=0.8, linestyle=LINESTYLES[method],
+                        marker="o", markersize=2, label=LABELS[method])
+                ax.fill_between(x, mean-std, mean+std,
+                                color=COLORS[method], alpha=0.06, linewidth=0)
+
             style_full_axis(ax, ylabel, mechanism, metric == "crash_free")
-            if metric == "crash_free":
-                ax.set_ylim(0, 1)
-        if metric == "team_return":
+            if mechanism == "failure":
+                ax.set_ylabel("")
+
+        if metric == "crash_free":
+            axes[0].set_ylim(0, 1)
+        else:
             lower, upper = axes[0].get_ylim()
             axes[0].set_ylim(min(0, lower), max(0, upper))
+
         shared_legend(fig, axes, methods)
-        fig.tight_layout(rect=(0, 0.13, 1, 0.97))
+        fig.tight_layout(rect=(0, 0.17, 1, 0.97))
         save_figure(fig, out/f"full_clean_{metric}.png")
 
 
