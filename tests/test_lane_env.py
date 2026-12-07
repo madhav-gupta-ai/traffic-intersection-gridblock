@@ -1,12 +1,18 @@
 """Checks of the lane environment and the independent DQN.
 Run from the repository root: python -m tests.test_lane_env"""
+import os
+import tempfile
+
 import numpy as np
 import torch
 
-from src.config import DQNConfig, LaneEnvConfig
-from src.dqn import IndependentDQN
-from src.intersection_env import ACCELERATE, ACTIVE, IDLE, POS_WAITING, WAITING
+from src.config import DQNConfig, InterruptConfig, LaneEnvConfig
+from src.dqn import DQNTeammateModel, IndependentDQN, evaluate, run_episode
+from src.failure_prediction import (SelfInterruption, clone_env, one_step_failure_probs,
+                                    rollout_failure_probs, step_info)
+from src.intersection_env import ACCELERATE, ACTIVE, BRAKE, IDLE, POS_WAITING, WAITING
 from src.lane_env import LaneEnv, make_lanes
+from src.run_dqn import dqn_interruption_outputs
 
 N, W, S, E = 0, 1, 2, 3       # lanes of the two-lane layout
 
@@ -113,5 +119,87 @@ for car in range(3):
 twin.update(np.random.default_rng(0))
 for w, tw in zip(agents.net.weights, twin.net.weights):
     assert torch.equal(w[1], tw[1]) and torch.equal(w[2], tw[2])
+
+# ---------------------------------------------------------------- interruptions with DQN
+def fixed_action(agents, car, action):
+    """Network `car` always prefers `action`: zero last-layer weights, bias = one-hot."""
+    with torch.no_grad():
+        agents.net.weights[-1][car].zero_()
+        agents.net.biases[-1][car].zero_()
+        agents.net.biases[-1][car][0, action] = 1.0
+
+
+# q_values(k, obs) is network k alone, equal to row k of the stacked forward pass.
+torch.manual_seed(1)
+env = make([(N, 4, 1), (E, 4, 1), (S, 2, 2)])
+obs = env.car_obs()
+agents = IndependentDQN(3, obs.shape[1], DQNConfig(hidden=16))
+stacked = agents.net(torch.from_numpy(obs).float().unsqueeze(0).expand(3, -1, -1)).detach().numpy()
+for k in range(3):
+    assert np.allclose(agents.q_values(k, obs), stacked[k], atol=1e-6)
+
+# Teammate model: car `me` predicts the others with its OWN network. Network 0 always
+# accelerates, network 1 always brakes.
+env = make([(N, 4, 1), (E, 4, 1)])
+agents = IndependentDQN(2, env.car_obs().shape[1], DQNConfig(hidden=16))
+fixed_action(agents, 0, ACCELERATE)
+fixed_action(agents, 1, BRAKE)
+model = DQNTeammateModel(agents, reorient=True)
+assert np.allclose(model.action_probs(env, 0, [1], 0.0), [[1, 0, 0]])   # car 1 seen by network 0
+assert np.allclose(model.action_probs(env, 1, [0], 0.0), [[0, 1, 0]])   # car 0 seen by network 1
+assert np.allclose(model.action_probs(env, 0, [1], 0.3), [[0.8, 0.1, 0.1]])
+assert model.action_probs(env, 0, [], 0.0).shape == (0, 3)
+
+# Copies of the lane env: stepping a copy leaves the original unchanged.
+copy_env = clone_env(env)
+step_info(copy_env, {0: ACCELERATE, 1: ACCELERATE})
+assert (env.pos, env.vel, env.t) == ([4, 4], [1, 1], 0) and copy_env.t == 1
+
+# One-step failure prediction on the lane env. Car 0 (north, cell 4, v = 1), car 1 (east,
+# cell 4, v = 1). Network 0 predicts that car 1 accelerates to cells 5..6 of the east lane,
+# through (6, 5): car 0 crashes if it moves onto (6, 5) (accelerate or idle), not if it
+# brakes and stays on (6, 4). Network 1 (brake) must not be used for car 0's prediction.
+assert np.allclose(one_step_failure_probs(env, 0, model, 0.0), [1, 0, 1])
+fixed_action(agents, 0, BRAKE)                                          # now network 0 says brake
+assert np.allclose(one_step_failure_probs(env, 0, model, 0.0), [0, 0, 0])
+fixed_action(agents, 0, ACCELERATE)
+mc, se = rollout_failure_probs(env, 0, model, 0.0, horizon=1, n_rollouts=50,
+                               rng=np.random.default_rng(0))
+assert np.allclose(mc, [1, 0, 1])
+try:                                                                    # no failure table for DQN
+    SelfInterruption(InterruptConfig(predictor="table")).override(env, model, {0: IDLE}, 0.0,
+                                                                  np.random.default_rng(0))
+    raise AssertionError("expected ValueError")
+except ValueError:
+    pass
+
+# Interruptions in DQN episodes. Velocity-based with I = 1 for every moving car (threshold 0,
+# a = 0, b = 1, theta = 1): the cars always choose accelerate, so every BRAKE in the replay
+# buffer is an interruption, and the buffer stores the executed action.
+small = LaneEnvConfig(two_lanes=False, road_length=11, n_cars=3, release_time_max=4)
+n_inputs = LaneEnv(small).car_obs().shape[1]
+agents = IndependentDQN(3, n_inputs, DQNConfig(hidden=16, warmup_steps=10 ** 9))
+for car in range(3):
+    fixed_action(agents, car, ACCELERATE)
+always = InterruptConfig(initiation="velocity", theta=1.0, velocity_threshold=0.0,
+                         velocity_a=0.0, velocity_b=1.0)
+ep = run_episode(LaneEnv(small, np.random.default_rng(0)), agents, 0.0, np.random.default_rng(0),
+                 reorient=True, learn=True, record=True, interrupter=SelfInterruption(always))
+filled = [agents.buffers.action[k, :agents.buffers.size[k]] for k in range(3)]
+assert ep["overridden_steps"] > 0
+assert sum(int((a == BRAKE).sum()) for a in filled) == ep["overridden_steps"]
+assert any(f["interrupted"] for f in ep["frames"])
+
+# End to end: greedy evaluation with each kind of interruption (untrained networks).
+torch.manual_seed(0)
+agents = IndependentDQN(3, n_inputs, DQNConfig(hidden=16))
+for cfg in (InterruptConfig(), InterruptConfig(initiation="velocity")):
+    ev = evaluate(small, agents, 3, seed=0, reorient=True, interrupter=SelfInterruption(cfg))
+    assert 0.0 <= ev["overridden"] <= ev["interrupted"] <= 1.0
+# The experiment outputs (chart, calibration plot, videos) run with DQN cars.
+with tempfile.TemporaryDirectory() as tmp:
+    dqn_interruption_outputs(small, DQNConfig(hidden=16), agents, InterruptConfig(eval_episodes=3), tmp)
+    for name in ("interruption_comparison.png", "failure_calibration.png"):
+        assert os.path.getsize(os.path.join(tmp, name)) > 0
 
 print("all checks passed")

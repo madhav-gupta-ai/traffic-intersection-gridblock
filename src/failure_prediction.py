@@ -6,10 +6,20 @@ drives fast (velocity-based initiation), two separate scenarios; it then brakes 
 velocity is 0.
 
 Teammate model: all cars run the same algorithm, so a car predicts another car's next
-action with its OWN Q-table applied to THE OTHER car's observation, with epsilon-greedy.
-The Q-table only predicts actions; Q-values are not crash probabilities.
+action with its OWN model (Q-table or network) applied to THE OTHER car's observation,
+with epsilon-greedy. The model only predicts actions; Q-values are not crash
+probabilities. A teammate model is any object with
 
-Predictions step a copy of the environment and never add keys to the Q-tables.
+    action_probs(env, me, cars, epsilon) -> array (len(cars), N_ACTIONS)
+        car `me`'s prediction of the actions of `cars` in the current state of `env`;
+    failure_probs(env, me) -> array (N_ACTIONS,)   (only for the "table" predictor).
+
+QTableModel is the one of the tabular cars (src/q_learning.py); DQNTeammateModel is in
+src/dqn.py. Wherever a teammate model is expected, a list of QAgent also works.
+
+Everything here works with both environments (src/intersection_env.py and
+src/lane_env.py). Predictions step a copy of the environment and never add keys to the
+Q-tables.
 """
 from __future__ import annotations
 
@@ -21,7 +31,7 @@ from typing import Dict, List, Optional, Set, Tuple
 import numpy as np
 
 from .config import InterruptConfig
-from .intersection_env import BRAKE, N_ACTIONS, IntersectionEnv
+from .intersection_env import BRAKE, N_ACTIONS
 
 
 # ------------------------------------------------------------------- teammate model
@@ -39,36 +49,71 @@ def epsilon_greedy_probs(values: np.ndarray, epsilon: float) -> np.ndarray:
     return probs
 
 
-def predicted_action_probs(q, obs, epsilon: float, theta: float = 0.0,
-                           q_default: float = 0.0) -> np.ndarray:
-    """Predicted actions of a car with observation `obs`, from the Q-table `q`.
-    With theta > 0 the car is also interrupted (and brakes) with probability theta."""
-    probs = epsilon_greedy_probs(q_row(q, obs, q_default), epsilon)
-    if theta > 0.0:
-        probs = (1.0 - theta) * probs
-        probs[BRAKE] += theta
+class QTableModel:
+    """Teammate model of tabular cars: car `me` predicts with its own Q-table.
+
+    agents: list of QAgent, one per car (only the cars that make predictions are used).
+    """
+
+    def __init__(self, agents):
+        self.agents = agents
+
+    def action_probs(self, env, me: int, cars, epsilon: float) -> np.ndarray:
+        agent = self.agents[me]
+        rows = [epsilon_greedy_probs(q_row(agent.q, env.observation(j), agent.cfg.q_init), epsilon)
+                for j in cars]
+        return np.array(rows, dtype=float).reshape(-1, N_ACTIONS)
+
+    def failure_probs(self, env, me: int) -> np.ndarray:
+        if self.agents[me].failure is None:
+            raise ValueError("predictor 'table' needs agents trained with failure tables")
+        return self.agents[me].failure.probs(env.observation(me))
+
+
+def teammate_model(model):
+    """A teammate model as is; a list of QAgent becomes a QTableModel."""
+    return model if hasattr(model, "action_probs") else QTableModel(model)
+
+
+def with_interruption(probs: np.ndarray, theta: float) -> np.ndarray:
+    """Action probabilities of a car that is also interrupted (brakes) with prob. theta."""
+    if theta == 0.0:
+        return probs
+    probs = (1.0 - theta) * probs
+    probs[..., BRAKE] += theta
     return probs
 
 
-def clone_env(env: IntersectionEnv) -> IntersectionEnv:
-    """Copy that can be stepped without changing `env` (step() does not use the rng)."""
+def clone_env(env):
+    """Copy that can be stepped without changing `env` (step() does not use the rng).
+    Works for both environments: every list of per-car state is copied."""
     new = copy.copy(env)
-    new.road, new.spawn_time = list(env.road), list(env.spawn_time)
-    new.pos, new.vel, new.status = list(env.pos), list(env.vel), list(env.status)
+    for name, value in vars(env).items():
+        if isinstance(value, list):
+            setattr(new, name, list(value))
     return new
 
 
+def step_info(env, actions: Dict[int, int]):
+    """env.step for both environments: returns (done, info). IntersectionEnv.step returns
+    (obs, rewards, done, info), LaneEnv.step returns (rewards, done, info)."""
+    result = env.step(actions)
+    return result[-2], result[-1]
+
+
 # ------------------------------------------------------------------------ predictors
-def one_step_failure_probs(env: IntersectionEnv, me: int, q, epsilon: float,
-                           theta: float = 0.0, q_default: float = 0.0) -> np.ndarray:
+def one_step_failure_probs(env, me: int, model, epsilon: float,
+                           theta: float = 0.0) -> np.ndarray:
     """Exact P(car `me` crashes at the next step | it takes a), for each action a.
     Every combination of the other active cars' actions is played on a copy of the
-    environment and weighted by its predicted probability."""
+    environment and weighted by its probability under car `me`'s teammate model
+    (with theta > 0, the other cars are also interrupted with probability theta).
+    Costs 3^(m-1) * 3 environment steps with m cars on the road."""
     if me not in env.active():
         raise ValueError("car %d is not on the road" % me)
+    model = teammate_model(model)
     others = [j for j in env.active() if j != me]
-    other_probs = [predicted_action_probs(q, env.observation(j), epsilon, theta, q_default)
-                   for j in others]
+    other_probs = with_interruption(model.action_probs(env, me, others, epsilon), theta)
     p_crash = np.zeros(N_ACTIONS)
     for combo in itertools.product(range(N_ACTIONS), repeat=len(others)):
         weight = float(np.prod([probs[b] for probs, b in zip(other_probs, combo)]))
@@ -77,18 +122,20 @@ def one_step_failure_probs(env: IntersectionEnv, me: int, q, epsilon: float,
         for a in range(N_ACTIONS):
             actions = dict(zip(others, combo))
             actions[me] = a
-            if me in clone_env(env).step(actions)[3]["crashed"]:
+            if me in step_info(clone_env(env), actions)[1]["crashed"]:
                 p_crash[a] += weight
     return p_crash
 
 
-def rollout_failure_probs(env: IntersectionEnv, me: int, q, epsilon: float,
+def rollout_failure_probs(env, me: int, model, epsilon: float,
                           horizon: int = 3, n_rollouts: int = 200,
-                          rng: Optional[np.random.Generator] = None, theta: float = 0.0,
-                          q_default: float = 0.0) -> Tuple[np.ndarray, np.ndarray]:
+                          rng: Optional[np.random.Generator] = None,
+                          theta: float = 0.0) -> Tuple[np.ndarray, np.ndarray]:
     """Monte Carlo estimate of P(car `me` crashes within `horizon` steps | it takes a now).
-    Afterwards every car acts by the teammate model. Returns estimates and standard errors."""
+    Afterwards every car, `me` included, acts by car `me`'s teammate model.
+    Returns estimates and standard errors."""
     rng = rng if rng is not None else np.random.default_rng()
+    model = teammate_model(model)
     p_crash = np.zeros(N_ACTIONS)
     for a in range(N_ACTIONS):
         crashes = 0
@@ -97,11 +144,16 @@ def rollout_failure_probs(env: IntersectionEnv, me: int, q, epsilon: float,
             for t in range(horizon):
                 if me not in sim.active():
                     break
-                actions = {j: a if (j == me and t == 0) else int(rng.choice(
-                    N_ACTIONS, p=predicted_action_probs(q, sim.observation(j), epsilon,
-                                                        0.0 if j == me else theta, q_default)))
-                           for j in sim.active()}
-                _, _, done, info = sim.step(actions)
+                cars = sim.active()
+                probs = model.action_probs(sim, me, cars, epsilon)
+                actions = {}
+                for j, p in zip(cars, probs):
+                    if j == me and t == 0:
+                        actions[j] = a
+                    else:
+                        p = p if j == me else with_interruption(p, theta)
+                        actions[j] = int(rng.choice(N_ACTIONS, p=p))
+                done, info = step_info(sim, actions)
                 if me in info["crashed"]:
                     crashes += 1
                     break
@@ -145,20 +197,19 @@ class FailureTable:
         return target
 
 
-def predict_failure(env: IntersectionEnv, car: int, agent, epsilon: float,
-                    rng: np.random.Generator, cfg: InterruptConfig) -> np.ndarray:
+def predict_failure(env, car: int, model, epsilon: float, rng: np.random.Generator,
+                    cfg: InterruptConfig) -> np.ndarray:
     """Crash probability of each action of `car`, with the predictor named in cfg.
     The other cars are predicted as never interrupted: interruptions are not observable,
     and recognising them is the detector's job."""
+    model = teammate_model(model)
     if cfg.predictor == "one_step":
-        return one_step_failure_probs(env, car, agent.q, epsilon, q_default=agent.cfg.q_init)
+        return one_step_failure_probs(env, car, model, epsilon)
     if cfg.predictor == "rollout":
-        return rollout_failure_probs(env, car, agent.q, epsilon, cfg.rollout_horizon,
-                                     cfg.rollout_samples, rng, q_default=agent.cfg.q_init)[0]
+        return rollout_failure_probs(env, car, model, epsilon, cfg.rollout_horizon,
+                                     cfg.rollout_samples, rng)[0]
     if cfg.predictor == "table":
-        if agent.failure is None:
-            raise ValueError("predictor 'table' needs agents trained with failure tables")
-        return agent.failure.probs(env.observation(car))
+        return model.failure_probs(env, car)
     raise ValueError("unknown predictor %r" % cfg.predictor)
 
 
@@ -209,18 +260,20 @@ class SelfInterruption:
             return 0.0
         return float(np.clip(self.cfg.velocity_a * x + self.cfg.velocity_b, 0.0, 1.0))
 
-    def override(self, env: IntersectionEnv, agents, actions: Dict[int, int], epsilon: float,
+    def override(self, env, model, actions: Dict[int, int], epsilon: float,
                  rng: np.random.Generator) -> Set[int]:
-        """Replace the actions of interrupted cars by BRAKE, in place.
+        """Replace the actions of interrupted cars by BRAKE, in place. `model` is the
+        teammate model (or a list of QAgent); only failure-based interruptions use it.
         Returns the set of cars interrupted at this step."""
         if self.cfg.initiation not in ("failure", "velocity"):
             raise ValueError("unknown initiation %r" % self.cfg.initiation)
         use_failure = self.cfg.initiation == "failure"
+        model = teammate_model(model) if use_failure else None
         self._step_start = len(self.log)
         interrupted = set()
         for i, chosen in actions.items():
             # The crash prediction is the costly part: only made for failure-based ones.
-            p = predict_failure(env, i, agents[i], epsilon, rng, self.cfg) if use_failure else None
+            p = predict_failure(env, i, model, epsilon, rng, self.cfg) if use_failure else None
             if use_failure:
                 start = self.failure_initiation(p[chosen])
                 if self.cfg.only_if_safer and p[BRAKE] >= p[chosen]:
