@@ -98,6 +98,16 @@ class LaneEnv:
                 obs[i, k, n_lanes] = self.pos[j]
                 obs[i, k, n_lanes + 1] = self.vel[j]
         return obs.reshape(self.n_cars, -1)
+    
+    def observation(self, car: int, reorient: bool = True) -> tuple:
+        """Hashable observation for tabular Q-learning."""
+        def car_state(j):
+            lane = (self.lane[j] - self.lane[car]) % self.n_lanes if reorient else self.lane[j]
+            return (lane, self.pos[j], self.vel[j])
+
+        own = car_state(car)
+        others = sorted(car_state(j) for j in range(self.n_cars) if j != car)
+        return (own, *others)
 
     # ------------------------------------------------------------------
     def step(self, actions: Dict[int, int]):
