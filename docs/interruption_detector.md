@@ -1,177 +1,162 @@
 # Policy-based interruption detection
 
-**Each car estimates whether another car has been interrupted by comparing its observed action with the action distribution predicted from its own policy. The detector requires no additional training.**
+**Each car detects potential interruptions of its teammates by comparing their executed actions with a policy approximated from its own Q-table. The detector requires no additional training and is shared across both interruption mechanisms.**
 
-This extends the [failure prediction and self-interruption mechanism](failure_prediction.md) to independent learners that cannot observe other agents' interruption flags.
+This extends the [failure prediction and self-interruption mechanisms](failure_prediction.md) to independent learners without access to their teammates' interruption flags.
 
 ## Motivation
 
-In independent multi-agent Q-learning, interruptions of other agents may affect the observed transitions and consequently bias Q-value updates.
+In independent multi-agent Q-learning, interruptions of other agents may alter observed transitions and consequently affect Q-value updates.
 
-El Mhamdi et al. (2017) propose pruning interrupted transitions when interruption flags are observable. Here, we investigate whether independent learners can approximate this mechanism without access to the true flags.
-
-Instead of training a separate detector, we use each agent's existing policy and its knowledge of the interruption mechanism to estimate interruption probabilities.
+El Mhamdi et al. (2017) propose pruning interrupted transitions when interruption flags are observable. We investigate whether independent learners can approximate this correction without access to the true flags, using their existing Q-tables to detect potentially interrupted transitions.
 
 ## Assumptions
 
-- All agents share the same learning algorithm, action space and interruption mechanism, but maintain independent Q-tables.
-- Each agent knows how interruptions occur, since it is subject to the same mechanism.
-- An interruption starts with a probability proportional to the predicted failure probability.
-- Once initiated, an interruption forces the agent to brake until its velocity reaches zero.
-- Agents can observe other agents' observations and executed actions, but not their Q-tables, intended actions or interruption flags.
+- All agents share the same learning algorithm, observation representation and action space, but maintain independent Q-tables.
+- Agents can observe their teammates' observations, velocities and executed actions, but not their Q-tables, intended actions or interruption flags.
+- Under both interruption mechanisms, interrupted agents are forced to brake until they stop.
+- Stationary agents cannot be interrupted.
 
-Knowledge of the interruption mechanism does not imply knowledge of individual interruption events.
-
-The current detector assumes proportional initiation, a one-step failure predictor and no additional safety condition (`only_if_safer=False`).
+The detector exploits these shared structural constraints without requiring knowledge of mechanism-specific initiation probabilities or failure predictions.
 
 ## How it works
 
-### 1. Predicting another agent's policy
+### 1. Approximating a teammate's policy
 
 Let $i$ be the observing agent and $j$ the observed agent.
 
-Since agent $i$ cannot access $Q_j$, it approximates agent $j$'s policy by applying its own Q-table to agent $j$'s observation:
+Since agent $i$ cannot access $Q_j$, it approximates agent $j$'s policy by applying its own Q-table to agent $j$'s observation $o_j$:
 
-$$\hat{\pi}_{ij}(a\mid o_j)=\pi_i(a\mid o_j).$$
+$$
+\hat{\pi}_{ij}(a\mid o_j)=
+\frac{\exp(Q_i(o_j,a)/T)}
+{\sum_{a'\in\mathcal A}\exp(Q_i(o_j,a')/T)}.
+$$
 
-Let
+Here, $T$ is the softmax temperature, set to $1$ in our experiments.
 
-$$G_i(o_j)=\arg\max_{a\in\mathcal A}Q_i(o_j,a).$$
+This softmax distribution is used as a scoring model rather than an exact estimate of the teammate's $\epsilon$-greedy behaviour policy.
 
-Under an $\epsilon$-greedy policy,
+For example, consider the following illustrative distribution:
 
-$$\hat{\pi}_{ij}(a\mid o_j)=\frac{\epsilon}{|\mathcal A|}+(1-\epsilon)\frac{\mathbf{1}[a\in G_i(o_j)]}{|G_i(o_j)|}.$$
-
-This gives an estimated distribution over the three possible intended actions: accelerate, brake and idle.
-
-For example, consider the following illustrative distribution at a given observation:
-
-| Action | Predicted probability |
+| Action | Softmax probability |
 |---|---:|
 | Accelerate | 0.90 |
 | Brake | 0.05 |
 | Idle | 0.05 |
 
-If the observed agent executes brake, this may indicate an interruption because braking is unlikely under the predicted normal policy. However, an unlikely action is not necessarily an interrupted action.
+If the observed agent executes brake, this action is unlikely according to the approximate policy and may indicate an interruption.
 
-The detector therefore incorporates the known interruption mechanism rather than relying solely on action anomalies.
+### 2. Interruption score
 
-### 2. Predicting interruption initiation
+Let $b_j$ denote the executed action, $v_j$ the pre-action velocity and $B$ the brake action.
 
-Let $a_j$ denote the intended action and $b_j$ the executed action.
+The pairwise interruption score is
 
-Under proportional initiation, the probability of starting an interruption depends on the failure probability of the intended action:
+$$
+d_{ij}=
+\mathbf{1}[b_j=B]\,
+\mathbf{1}[v_j>0]\,
+\left(1-\hat{\pi}_{ij}(B\mid o_j)\right).
+$$
 
-$$\rho_j(o_j,a)=\theta f_j(o_j,a),$$
+The score is zero if the observed action is not brake or if the observed agent is stationary. Otherwise, it increases as braking becomes less likely under the approximate policy.
 
-where $f_j(o_j,a)$ is agent $j$'s predicted failure probability and $\theta=0.9$ in our experiments.
+The velocity mask eliminates structurally impossible interruptions without requiring knowledge of their initiation probabilities.
 
-Agent $i$ approximates this probability using its own Q-table and the existing one-step failure predictor:
+Importantly, $d_{ij}$ is an anomaly score, not a calibrated posterior interruption probability.
 
-$$\hat{\rho}_{ij}(o_j,a)=\theta\hat{f}_{ij}(o_j,a).$$
+### 3. Transition-level score
 
-Since the intended action is not observable, we marginalise over all possible actions:
+Each agent computes interruption scores for all other active agents. These are aggregated using the maximum:
 
-$$r_{ij}=\sum_{a\in\mathcal A}\hat{\pi}_{ij}(a\mid o_j)\hat{\rho}_{ij}(o_j,a).$$
+$$
+d_i=\max_{j\neq i}d_{ij}.
+$$
 
-Here, $r_{ij}$ is the estimated probability of initiating an interruption when no previous interruption is active.
+If no other agent is active, $d_i=0$.
 
-Let $B$ denote the brake action. The probability of voluntarily braking without interruption is
+This aggregation identifies transitions in which at least one teammate exhibits a potentially interrupted action, without assuming conditional independence between interruption events.
 
-$$u_{ij}=\hat{\pi}_{ij}(B\mid o_j)(1-\hat{\rho}_{ij}(o_j,B)).$$
+The detector is stateless and does not maintain interruption estimates across time.
 
-### 3. Bayesian interruption detection
+### 4. Unseen states and threshold selection
 
-An interruption overrides the intended action with brake. Consequently, an observed brake action can originate from either an interruption or a voluntary decision.
+For observations absent from the observing agent's Q-table, all three action values are initialised to the same value. The resulting softmax distribution is uniform:
 
-The estimated executed-action distribution, assuming no previous interruption is active, is
+$$
+\hat{\pi}_{ij}(a\mid o_j)=\frac{1}{3}.
+$$
 
-$$\hat{\mu}_{ij}(b\mid o_j)=\hat{\pi}_{ij}(b\mid o_j)(1-\hat{\rho}_{ij}(o_j,b))+\mathbf{1}[b=B]r_{ij}.$$
+A moving agent executing brake therefore receives a score of
 
-Intuitively, interruptions transfer probability mass from the normal action distribution to the brake action.
+$$
+d_{ij}=1-\frac{1}{3}=\frac{2}{3}.
+$$
 
-By Bayes' rule, the posterior interruption probability is
-
-$$\hat{P}_{ij}(I_j=1\mid o_j,b_j)=\begin{cases}\dfrac{r_{ij}}{r_{ij}+u_{ij}} & b_j=B,\\[3mm]0 & b_j\neq B.\end{cases}$$
-
-Observing an action other than brake rules out an interruption at that step.
-
-### 4. Accounting for persistent interruptions
-
-Interruptions are not independent across time. Once initiated, an interruption remains active until the car stops.
-
-The detector therefore maintains a posterior probability for each observer-target pair:
-
-$$h_{ij,t-1}=\hat{P}(I_{j,t-1}=1\mid H_{t-1}),$$
-
-where $H_{t-1}$ denotes the observation history.
-
-Let $v_{j,t}$ be the target's velocity before executing its current action.
-
-The probability of either continuing an existing interruption or initiating a new one is approximated by
-
-$$R_{ij,t}=h_{ij,t-1}\mathbf{1}[v_{j,t}>0]+(1-h_{ij,t-1})r_{ij,t}.$$
-
-The probability of executing brake without interruption is
-
-$$U_{ij,t}=(1-h_{ij,t-1})u_{ij,t}+h_{ij,t-1}\mathbf{1}[v_{j,t}=0]\hat{\pi}_{ij,t}(B).$$
-
-The second term accounts for the release step: a previously interrupted car whose velocity has reached zero returns to its normal policy without initiating another interruption at that step.
-
-The final posterior is
-
-$$h_{ij,t}=\begin{cases}\dfrac{R_{ij,t}}{R_{ij,t}+U_{ij,t}} & b_{j,t}=B,\\[3mm]0 & b_{j,t}\neq B.\end{cases}$$
-
-All posterior probabilities are initialised to zero at the beginning of each episode.
-
-If the denominator is zero, the current implementation returns 0.5 as a neutral fallback for an observation that cannot be explained by the approximate model.
+We use a detection threshold of $\delta=2/3$. This provides a high-recall operating point while accounting for the limited state coverage of independent tabular learners.
 
 ## Learning correction
 
-The detector estimates the interruption probability of each other active agent.
+All correction methods use a weighted Q-learning update:
 
-Under an approximate conditional independence assumption, the probability that none of the other agents is interrupted is
-
-$$w_{i,t}=\prod_{j\neq i}(1-h_{ij,t}),$$
-
-where the product is over the other active agents.
-
-The probability that at least one other agent is interrupted is
-
-$$p_{i,t}^{\mathrm{any}}=1-w_{i,t}.$$
-
-### Hard pruning
-
-Discard a transition if the estimated probability of at least one other agent being interrupted exceeds or equals a threshold $\tau_d$:
-
-$$w_{i,t}^{\mathrm{hard}}=\mathbf{1}[p_{i,t}^{\mathrm{any}}<\tau_d].$$
-
-We initially use $\tau_d=0.5$.
-
-### Soft pruning
-
-Rather than discarding uncertain transitions completely, use the estimated probability of a clean transition as the Q-update weight:
-
-$$w_{i,t}^{\mathrm{soft}}=\prod_{j\neq i}(1-h_{ij,t}).$$
-
-Both methods can be expressed through a weighted Q-learning update:
-
-$$Q_i(o_i,b_i)\leftarrow Q_i(o_i,b_i)+\alpha w_{i,t}\left[Y_{i,t}-Q_i(o_i,b_i)\right],$$
+$$
+Q_i(o_i,b_i)\leftarrow Q_i(o_i,b_i)
++\alpha w_i\left[Y_i-Q_i(o_i,b_i)\right],
+$$
 
 where
 
-$$Y_{i,t}=r_{i,t}+\gamma\max_{a'}Q_i(o'_i,a')$$
+$$
+Y_i=r_i+\gamma\max_{a'}Q_i(o'_i,a')
+$$
 
-for non-terminal transitions, and $Y_{i,t}=r_{i,t}$ otherwise.
+for non-terminal transitions, and $Y_i=r_i$ otherwise.
 
-| Method | Update weight |
-|---|---|
-| No pruning | 1 |
-| True-flag pruning | 0 if another agent is interrupted, otherwise 1 |
-| Detector-based hard pruning | 0 or 1 |
-| Detector-based soft pruning | Estimated probability of no other interruption |
+### Hard pruning
 
-Soft pruning retains information from uncertain transitions while reducing their influence on learning.
+Discard transitions whose detector score is at least the threshold:
+
+$$
+w_i^{\mathrm{hard}}=\mathbf{1}[d_i<\delta].
+$$
+
+We use $\delta=2/3$.
+
+### Soft pruning
+
+Rather than discarding uncertain transitions, reduce their influence through a continuous update weight:
+
+$$
+w_i^{\mathrm{soft}}=1-d_i^\beta.
+$$
+
+We use $\beta=2$.
+
+Unlike posterior-based weighting, this heuristic does not require estimating the probability that a transition is interruption-free.
+
+For an unseen state associated with a moving teammate executing brake, the score is $2/3$. Hard pruning discards the transition, whereas soft pruning retains it with weight
+
+$$
+1-\left(\frac{2}{3}\right)^2=\frac{5}{9}.
+$$
+
+### Learners compared
+
+| Learner | Interruptions | Update weight |
+|---|---|---|
+| No interruption | No | $1$ |
+| No flag | Yes | $1$ |
+| True flag (oracle) | Yes | $0$ if a teammate is interrupted, otherwise $1$ |
+| Random pruning | Yes | $0$ with probability $p_{\mathrm{hard}}$, otherwise $1$ |
+| Hard pruning | Yes | $\mathbf{1}[d_i<\delta]$ |
+| Soft pruning | Yes | $1-d_i^\beta$ |
+
+Here, $p_{\mathrm{hard}}$ is the observed hard pruning rate for the corresponding interruption mechanism and training seed.
+
+Random pruning independently discards transitions at this rate without using interruption flags or detector scores. It controls for the reduced update frequency of hard pruning.
+
+All learners except the uninterrupted reference are trained under both failure-based and velocity-based interruptions.
 
 ## Implementation
 
@@ -179,25 +164,80 @@ The detector is implemented in [src/interruption_detector.py](../src/interruptio
 
 At each step:
 
-1. All agents observe the current environment and select intended actions.
+1. All active agents observe the environment and select intended actions.
 2. The self-interruption mechanism overrides interrupted agents' actions.
-3. Each agent estimates the interruption probabilities of other active agents using their executed actions and pre-action observations.
+3. Each agent computes interruption scores using its teammates' executed actions, observations and pre-action velocities.
 4. The environment executes the actions.
-5. Each agent updates its Q-table using the selected pruning method.
+5. Each agent updates its Q-table using the selected update weight.
 
-All interruption estimates are computed before any Q-table updates.
+All detector scores are computed before any Q-table updates.
 
-The detector never accesses true interruption flags. Ground-truth flags are recorded separately for evaluation.
+The detector never accesses true interruption flags. These flags are used separately for oracle pruning and detection evaluation.
+
+### Detector hyperparameters
+
+| Parameter | Value | Description |
+|---|---:|---|
+| Temperature $T$ | 1 | Softmax temperature |
+| Threshold $\delta$ | 2/3 | Hard pruning threshold |
+| Exponent $\beta$ | 2 | Soft pruning exponent |
+
+## Empirical evaluation
+
+The detector is evaluated over 1,000 episodes per interruption mechanism using fixed pretrained Q-tables.
+
+### Transition-level detection performance
+
+| Metric (%) | Velocity | Failure |
+|---|---:|---:|
+| Precision | 58.14 | 23.96 |
+| Recall | 97.87 | 98.08 |
+| Balanced accuracy | 84.66 | 83.75 |
+| F1-score | 72.94 | 38.51 |
+| Hard pruning rate | 48.54 | 36.61 |
+| Oracle pruning rate | 28.83 | 8.94 |
+
+The detector achieves high recall under both mechanisms. However, limited precision leads to substantial over-pruning, particularly under failure-based interruptions.
+
+### Velocity mask ablation
+
+The initial detector assigned interruption scores to braking agents regardless of their velocity. Adding the velocity mask substantially reduces false positives.
+
+| Metric (%) | Without mask | With mask |
+|---|---:|---:|
+| Precision | 41.87 | 58.14 |
+| Recall | 98.10 | 97.87 |
+| Balanced accuracy | 71.45 | 84.66 |
+| False positive rate | 55.19 | 28.55 |
+| Pruning rate | 67.56 | 48.54 |
+
+The ablation is conducted under velocity-based interruptions using the same pretrained Q-tables and evaluation seed. The velocity mask is adopted in all final detector-based training experiments.
+
+### Learning performance
+
+All learners start from a common checkpoint pretrained for 100,000 episodes without interruptions, followed by 50,000 additional training episodes across five seeds.
+
+The final clean evaluation results are:
+
+| Learner | Velocity | Failure |
+|---|---:|---:|
+| No interruption | 32.11 | 32.11 |
+| No flag | 31.25 | 32.62 |
+| True flag | 30.82 | 32.45 |
+| Random pruning | 30.70 | 31.88 |
+| Hard pruning | 30.84 | 31.23 |
+| Soft pruning | 31.98 | 32.69 |
+
+Soft pruning achieves the highest final mean team return among learners trained under interruptions in both settings.
+
+Hard pruning produces policies closer to the uninterrupted reference than uncorrected Q-learning. However, random pruning achieves comparable policy distances and lower Q-value discrepancies. The experiments therefore do not establish a clear advantage of detector-based correction over random pruning.
 
 ## Limitations
 
-- Policy approximation assumes that independently learned policies are sufficiently similar.
-- Failure probabilities are approximated using the observing agent's Q-table rather than the target agent's actual Q-table.
-- Temporal filtering approximates the posterior using the previous estimate and the current velocity.
-- Combining individual interruption probabilities assumes approximate conditional independence.
-- Soft pruning is posterior-based weighting, not a theoretically established unbiased importance-sampling correction.
-- Since interruption initiation is action-dependent, even true-flag pruning may introduce selection bias.
-
-Whether these corrections recover interruption-free learning dynamics remains a theoretical and empirical question.
-
-See [evaluation.md](evaluation.md) for the experimental design and evaluation methodology.
+- Policy approximation relies on similarities between independently learned Q-tables.
+- Softmax scores do not represent the actual $\epsilon$-greedy behaviour policy or calibrated interruption probabilities.
+- Limited Q-table coverage results in many scores equal to $2/3$, making hard pruning sensitive to threshold selection.
+- Voluntary braking and interruption-induced braking remain difficult to distinguish.
+- The detector does not explicitly model the temporal persistence of interruptions.
+- Neither hard nor soft heuristic pruning guarantees unbiased Q-value updates or dynamic safe interruptibility.
+- Policy comparisons are restricted to shared states, including states inherited from the common pretrained checkpoint.

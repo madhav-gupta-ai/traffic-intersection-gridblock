@@ -371,7 +371,7 @@ def plot_full_clean_evaluation(all_evaluations, methods, out):
                 ax.tick_params(axis="both", which="both", bottom=False, left=False, labelbottom=False, labelleft=False)
                 continue
 
-            evaluations = {mechanism: load_evaluations(seeds, methods, mechanism) for mechanism in ["velocity", "failure"]}
+            evaluations = all_evaluations[mechanism]
             ax.plot(pre_x, pre_y, color=COLORS["no_interruption"],
                     linewidth=1.6, marker="o", markersize=2.5)
 
