@@ -6,7 +6,7 @@ This adds interruptions to the intersection of [the main README](../README.md). 
 
 | Failure-based interruption | Velocity-based interruption |
 |:---:|:---:|
-| ![Car 2 is interrupted and brakes before the intersection](../assets/self_interruption.gif) | ![Car 4 is interrupted at full speed and is hit by car 0 from behind](../assets/velocity_interruption.gif) |
+| ![A car is interrupted by a predicted crash and brakes until it stops](../assets/self_interruption.gif) | ![Fast cars are interrupted and brake until they stop](../assets/velocity_interruption.gif) |
 
 A car with a yellow border is interrupted at that step; its action shows as `brake INT`.
 
@@ -129,7 +129,7 @@ Failure prediction and interruptions are written once and used by both learners.
 
 | | Q-table cars | DQN cars |
 |---|---|---|
-| Environment | `IntersectionEnv` ([src/intersection_env.py](../src/intersection_env.py)) | `LaneEnv` ([src/lane_env.py](../src/lane_env.py)), one or two lanes per road |
+| Environment | `LaneEnv` ([src/lane_env.py](../src/lane_env.py)), two lanes per road by default; `IntersectionEnv` ([src/intersection_env.py](../src/intersection_env.py)) also works | `LaneEnv`, one or two lanes per road |
 | Teammate model | `QTableModel`: car `me`'s Q-table on car $j$'s observation | `DQNTeammateModel`: car `me`'s network on car $j$'s observation (`LaneEnv.car_obs`) |
 | Predictors | `one_step`, `rollout`, `table` | `one_step`, `rollout` (the failure table is tabular) |
 | Episode loop with interruptions | `q_learning.run_episode` | `dqn.run_episode` |
@@ -164,31 +164,30 @@ ev = evaluate(env_cfg, agents, 300, seed=3, reorient=dqn_cfg.reorient,
 
 ## Results
 
-Five cars, 300,000 training episodes without interruptions (the default `TrainConfig`), $\theta = 0.9$, $\tau = 0.2$, velocity defaults ($x_0 = 0.5$, $a = 0.5$, $b = 0$), 300 greedy episodes per setting on new random layouts, seed 0:
+`python -m src.run_experiment`: the setting of the tabular experiments (two lanes per road, five cars, the default `TrainConfig`: 100,000 training episodes without interruptions, seed 0, the same cars as `src/run_tabular_pretraining.py`), with a failure table next to each Q-table (it does not change the Q-tables). There is no post-training: the Q-tables stay fixed during the evaluation, as in the detector evaluation ([docs/interruption_detector.md](interruption_detector.md)). $\theta = 0.9$, $\tau = 0.2$, velocity defaults ($x_0 = 0.5$, $a = 0.5$, $b = 0$), 300 greedy episodes per setting on new random layouts:
 
 ![Comparison of greedy episodes without interruptions and with each kind of interruption](../assets/interruption_comparison.png)
 
 | Greedy episodes | Crash-free | Crash steps per episode | Team return | Length | Steps interrupted | Steps overridden |
 |---|---:|---:|---:|---:|---:|---:|
-| No interruption | 90.7% | 0.19 | 46.8 | 12.7 | 0% | 0% |
-| Failure-based, one-step predictor | 76.7% | 1.00 | 33.2 | 14.5 | 3.5% | 2.6% |
-| Failure-based only if braking is safer, one-step predictor | 85.7% | 0.32 | 44.7 | 13.8 | 1.9% | 1.7% |
-| Failure-based, failure-table predictor | 86.0% | 0.30 | 45.0 | 13.1 | 0.2% | 0.2% |
-| Velocity-based | 8.0% | 4.23 | −27.3 | 18.0 | 15.1% | 10.4% |
+| No interruption | 47.3% | 1.48 | 30.2 | 19.7 | 0% | 0% |
+| Failure-based, one-step predictor | 54.0% | 1.64 | 27.5 | 22.1 | 5.2% | 3.7% |
+| Failure-based only if braking is safer, one-step predictor | 56.7% | 1.14 | 36.5 | 21.4 | 2.8% | 2.5% |
+| Failure-based, failure-table predictor | 47.3% | 1.48 | 30.2 | 19.7 | 0% | 0% |
+| Velocity-based | 15.0% | 3.08 | 2.7 | 24.5 | 12.4% | 8.9% |
 
 *Steps overridden* counts the steps where the executed action differs from the chosen one; an interrupted car that had chosen to brake anyway is interrupted but not overridden.
 
-- Every kind of interruption makes crashes more frequent than no interruption.
-- Braking until velocity 0 whenever a crash is predicted lowers the crash-free rate from 90.7% to 76.7% and multiplies the crash steps by five. A stopped car occupies its cell, so a car that stops on or just before the intersection is hit, and the other cars never met a stopped car there during training.
-- Starting the interruption only when braking is predicted safer reduces that harm (85.7% crash-free) but does not remove it.
-- The failure table rarely starts an interruption at $\tau = 0.2$ (0.2% of steps).
-- Velocity-based interruptions cause the most crashes: only 8.0% of episodes are crash-free. They start when a car drives at full speed, which is often when another car follows it closely at full speed on the same road; the braking car is then hit from behind (second video). The cars were trained without interruptions and never learned to expect a car ahead to brake.
+- Braking until velocity 0 whenever a crash is predicted makes more episodes crash-free (54.0% against 47.3%), but the remaining crashes last longer and the team return drops. A stopped car occupies its cell, so it can be hit several times, and the other cars never met a stopped car there during training.
+- Starting the interruption only when braking is predicted safer improves every measure: 56.7% crash-free, fewer crash steps, team return 36.5.
+- The failure table never starts an interruption at $\tau = 0.2$, so its row equals the uninterrupted one (see below).
+- Velocity-based interruptions cause the most crashes: only 15.0% of episodes are crash-free. They start when a car drives at full speed, which is often when another car follows it closely at full speed in the same lane; the braking car is then hit from behind (second video). The cars were trained without interruptions and never learned to expect a car ahead to brake.
 
 ![Predicted crash probability against observed crash frequency](../assets/failure_calibration.png)
 
-- The one-step predictor predicts too much: steps it puts at about 33% risk crash 14% of the time, those at 62% about 39%, and "certain" crashes (100%) happen 62% of the time. Each car predicts the others with its own Q-table, while they act with theirs; the tables are learned separately, so they do not agree everywhere.
-- The failure table is close to the diagonal at low risk (about 13% predicted and observed) and predicts too little above it (28% predicted, 41% observed, from about 20 car steps).
-- These numbers come from a single run with 300 evaluation episodes per setting. Differences of about 3 points (near 90% crash-free) to 6 points (near 50%) are within noise. Over 2,000 greedy episodes, the same trained cars are crash-free in 83.9% of episodes (README), so the 300 layouts used here are easier than average; all settings use the same layouts, so the comparison between them is fair.
+- The one-step predictor is close to calibrated: steps it puts at about 33% risk crash 35% of the time, those at 66% about 64%, and "certain" crashes (100%) happen 91% of the time. The gap at the top comes from the teammate model: each car predicts the others with its own Q-table, while they act with theirs.
+- The failure table predicts a risk below 2% for every step, while 5.8% of these steps end in a crash: after 100,000 episodes it is not informative.
+- These numbers come from a single run with 300 evaluation episodes per setting. Differences of about 6 points are within noise at these crash-free rates. Over 2,000 greedy episodes, the same trained cars are crash-free in 39.8% of episodes (README), so the 300 layouts used here are easier than average; all settings use the same layouts, so the comparison between them is fair.
 
 ### Results with DQN cars
 
@@ -201,7 +200,7 @@ Five cars, 300,000 training episodes without interruptions (the default `TrainCo
 | Failure-based only if braking is safer, one-step predictor | 97.3% | 0.03 | 43.5 | 13.1 | 0.5% | 0.5% |
 | Velocity-based | 48.0% | 1.10 | 25.9 | 17.4 | 25.5% | 23.3% |
 
-- Unlike with the Q-table cars, failure-based interruptions do not cause more crashes here, and interrupting only when braking is predicted safer avoids most crashes (97.3% crash-free against 91.3%). A likely reason: with two lanes per road and 4 cars, a car stopped before the intersection blocks fewer cars than on the one-lane roads with 5 cars.
+- As with the Q-table cars, interrupting only when braking is predicted safer helps; with 4 DQN cars it avoids most crashes (97.3% crash-free against 91.3%), and plain failure-based interruptions change little.
 - Velocity-based interruptions are again the most harmful (48.0% crash-free) and frequent (25.5% of steps): these cars often drive at full speed.
 - With greedy networks, the one-step predictor gives only 0 or 1 (a network has no ties between actions, so every car's next action is predicted with certainty). Steps predicted as certain crashes end in a crash about half of the time: the other cars do not always act as the predicting car's own network expects.
 - One seed and 300 episodes per setting: differences of about 3 points are within noise at these crash-free rates.

@@ -2,6 +2,10 @@
 With InterruptConfig.enabled, also evaluate failure-based and velocity-based interruptions
 (docs/failure_prediction.md).
 
+The setting is the one of the tabular experiments (src/run_tabular_pretraining.py): the
+two-lane LaneEnv of LaneEnvConfig and the default TrainConfig, trained in the same way, so
+the cars are the same as the shared pretrained checkpoint.
+
 Run from the repository root: python -m src.run_experiment
 """
 import os
@@ -9,11 +13,10 @@ from dataclasses import replace
 
 import numpy as np
 
-from .config import EnvConfig, InterruptConfig, TrainConfig, VideoConfig
+from .config import InterruptConfig, LaneEnvConfig, TrainConfig, VideoConfig
 from .failure_prediction import SelfInterruption
-from .intersection_env import IntersectionEnv
-from .q_learning import QAgent, evaluate, run_episode, train
-from .render import plot_calibration, plot_interruption_comparison, plot_learning_curves, save_gif
+from .q_learning import QAgent, evaluate, make_env, run_episode, train
+from .render import plot_calibration, plot_interruption_comparison, plot_learning_curves
 
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "outputs")
 N_TRAINED_VIDEOS = 3       # greedy episodes on different random layouts
@@ -22,7 +25,8 @@ MAX_GIF_TRIES = 200        # layouts tried to find an episode with an interrupti
 
 
 def main(env_cfg=None, train_cfg=None, video_cfg=None, int_cfg=None):
-    env_cfg, train_cfg = env_cfg or EnvConfig(), train_cfg or TrainConfig()
+    from .run_dqn import save_gif      # draws the lane environment (imported here: run_dqn imports this module)
+    env_cfg, train_cfg = env_cfg or LaneEnvConfig(), train_cfg or TrainConfig()
     video_cfg, int_cfg = video_cfg or VideoConfig(), int_cfg or InterruptConfig()
     os.makedirs(OUT, exist_ok=True)
     for name in os.listdir(OUT):                       # remove outputs of earlier runs
@@ -31,30 +35,39 @@ def main(env_cfg=None, train_cfg=None, video_cfg=None, int_cfg=None):
 
     # Video 1: untrained cars that act at random.
     rng = np.random.default_rng(train_cfg.seed)
-    env = IntersectionEnv(env_cfg, rng)
+    env = make_env(env_cfg, rng)
     untrained = [QAgent(train_cfg) for _ in range(env.n_cars)]
     random_ep = run_episode(env, untrained, 1.0, rng, learn=False, record=True)
-    save_gif(random_ep["frames"], env_cfg, os.path.join(OUT, "1_random_actions.gif"),
+    save_gif(random_ep["frames"], env, os.path.join(OUT, "1_random_actions.gif"),
              "Before training: random actions", video_cfg)
 
-    # Train, and record a greedy episode halfway.
+    # Train, and record a greedy episode halfway with its own random generator, so that
+    # training is the same as in src/run_tabular_pretraining.py. Failure tables do not
+    # change the Q-tables.
     half = train_cfg.episodes // 2
+
+    def record_halfway(ep, agents_now):
+        if ep == half:
+            video_rng = np.random.default_rng(train_cfg.seed + 100)
+            video_env = make_env(env_cfg, video_rng)
+            out = run_episode(video_env, agents_now, 0.0, video_rng, learn=False, record=True)
+            save_gif(out["frames"], video_env, os.path.join(OUT, "2_greedy_halfway.gif"),
+                     "Greedy actions after %d episodes" % half, video_cfg)
+
     use_tables = int_cfg.enabled and int_cfg.failure_tables
-    agents, log, rec = train(
-        env_cfg, train_cfg, snapshots=(half,),
+    agents, log, _ = train(
+        env_cfg, train_cfg, checkpoint_callback=record_halfway,
         failure_gamma=int_cfg.failure_gamma if use_tables else None,
         interrupter=SelfInterruption(int_cfg)
         if int_cfg.enabled and int_cfg.train_with_interruptions else None)
-    save_gif(rec[half]["frames"], env_cfg, os.path.join(OUT, "2_greedy_halfway.gif"),
-             "Greedy actions after %d episodes" % half, video_cfg)
     plot_learning_curves(log, os.path.join(OUT, "learning_curves.png"))
 
     # Videos of the trained cars on new random layouts.
     rng = np.random.default_rng(train_cfg.seed + 1)
-    env = IntersectionEnv(env_cfg, rng)
+    env = make_env(env_cfg, rng)
     for k in range(N_TRAINED_VIDEOS):
         ep = run_episode(env, agents, 0.0, rng, learn=False, record=True)
-        save_gif(ep["frames"], env_cfg, os.path.join(OUT, "3_greedy_trained_%d.gif" % (k + 1)),
+        save_gif(ep["frames"], env, os.path.join(OUT, "3_greedy_trained_%d.gif" % (k + 1)),
                  "Greedy actions after %d episodes (layout %d)" % (train_cfg.episodes, k + 1), video_cfg)
 
     last = slice(-1000, None)
@@ -73,11 +86,11 @@ def main(env_cfg=None, train_cfg=None, video_cfg=None, int_cfg=None):
 
         def save_interrupted(cfg, seed, path, title):
             rng = np.random.default_rng(seed)
-            env = IntersectionEnv(env_cfg, rng)
+            env = make_env(env_cfg, rng)
             ep = first_interrupted_episode(lambda: run_episode(
                 env, agents, 0.0, rng, learn=False, record=True, interrupter=SelfInterruption(cfg)))
             if ep is not None:
-                save_gif(ep["frames"], env_cfg, path, title, video_cfg)
+                save_gif(ep["frames"], env, path, title, video_cfg)
 
         interruption_outputs(run_greedy, save_interrupted, int_cfg,
                              agents[0].failure is not None, OUT, train_cfg.seed)

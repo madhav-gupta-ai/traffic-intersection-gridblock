@@ -108,7 +108,7 @@ All numbers use greedy actions ($\epsilon = 0$, no learning) on 2,000 new random
 | Untrained network | 12.2% | −25.9 | 4.01 | 32.7% | 31.7 |
 | Always accelerate | 12.7% | 32.4 | 1.10 | 100% | 9.8 |
 
-For comparison (other code, same environment): the Q-table with the same information reaches 83.9% after 300,000 episodes ([README](../README.md#results)).
+For comparison (other code, same one-lane environment): the Q-table with the same information reached 83.9% after 300,000 episodes. The README now reports the Q-table on the two-lane intersection with 100,000 episodes, the setting of the tabular experiments.
 
 | `reorient=False` | `reorient=True` |
 |:---:|:---:|
